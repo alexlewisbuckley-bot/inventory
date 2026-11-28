@@ -7,6 +7,10 @@ import { newId } from '@/lib/ids'
 import { addMonths } from '@/lib/checks'
 import { BASE_CURRENCY, type BuybackChargeKind, type BuybackStatus, type CurrencyCode } from '@/lib/enums'
 import { RATE_SCALE, type RateTable } from '@/lib/currency'
+// Shared with the dialog that writes a loan, so a preview and a charge are
+// the same arithmetic rather than two copies of it. See buyback-math.
+import { monthlyFor, rateFor } from '@/lib/buyback-math'
+export { monthlyFor, rateFor }
 import { getRateTable } from './fx-service'
 import { recordAudit } from './audit'
 import { ConflictError, NotFoundError, ValidationError } from '@/lib/errors'
@@ -35,23 +39,6 @@ import type { SessionUser } from '../auth/session'
  */
 
 /* ================= the arithmetic ================= */
-
-/**
- * What one month's interest comes to.
- *
- * Rounded to the minor unit once, here, so the figure charged and the
- * figure reported are the same number rather than two roundings of one
- * calculation that drift apart by a fil.
- */
-export function monthlyFor(principalBase: number, rateBps: number): number {
-  return Math.round((principalBase * rateBps) / 10_000)
-}
-
-/** The rate implied by an amount somebody typed, in basis points. */
-export function rateFor(principalBase: number, monthlyBase: number): number {
-  if (principalBase <= 0) return 0
-  return Math.round((monthlyBase * 10_000) / principalBase)
-}
 
 /**
  * How many whole months of interest a loan has earned.

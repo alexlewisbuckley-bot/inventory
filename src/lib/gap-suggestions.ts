@@ -293,3 +293,46 @@ export function acceptProposals(
 
   return { suggestions, dropped }
 }
+
+/**
+ * What to say when a scan comes back with nothing.
+ *
+ * It used to say one thing: that nothing could be proposed with any
+ * confidence. That is true of exactly one of the four ways this ends, and
+ * it was being said about all of them — including the one where there is no
+ * API key and Claude was never asked at all, which `suggestFromClaude`
+ * reports by returning quietly rather than by raising an error.
+ *
+ * So a dealer looking at nine blanks was told the machine had looked and
+ * declined, when it may not have looked. "It is very basic" is the
+ * reasonable conclusion from that sentence, and the sentence was the
+ * problem as much as the feature behind it.
+ *
+ * The result has carried `askedClaude` for this since it was written — its
+ * own comment says "so 'nothing found' can be told from 'nothing asked'" —
+ * and nothing read it.
+ */
+export function emptyMessage({ gaps, asked, aiConfigured, notice }: {
+  gaps: number
+  asked: number
+  aiConfigured: boolean
+  notice: string | null
+}): string {
+  if (gaps === 0) return 'Nothing is missing — every held watch has a model name and a size.'
+
+  const blanks = `${gaps} ${gaps === 1 ? 'blank' : 'blanks'}`
+  // The notice already says what went wrong, printed above this line.
+  if (notice) return `${blanks}. The book had no answer for ${gaps === 1 ? 'it' : 'them'} either.`
+
+  if (!aiConfigured) {
+    return `${blanks}, and no match in the book. Claude was not asked — there is no API key set,`
+      + ' so this scan only ever compares the reference against the rest of the book.'
+  }
+  if (asked === 0) {
+    return `${blanks}, and no match in the book. Claude was not asked about `
+      + `${gaps === 1 ? 'it' : 'them'}.`
+  }
+  return `${blanks}, and no match in the book. Claude was asked about ${asked} of `
+    + `${gaps === 1 ? 'it' : 'them'} and would not put its name to an answer.`
+    + ' They need filling in by hand below.'
+}

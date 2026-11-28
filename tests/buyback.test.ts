@@ -3,7 +3,8 @@ import { describe, expect, it } from 'vitest'
 import {
   dueDateFor, inBase, monthlyFor, periodsElapsed, rateFor, shareOut,
 } from '@/server/services/buyback-service'
-import { RATE_SCALE } from '@/lib/currency'
+import { formatCurrency, RATE_SCALE, toBase } from '@/lib/currency'
+import { parseMoneyInput } from '@/lib/money'
 
 const read = (path: string) => readFileSync(path, 'utf8')
 const AED = (major: number) => major * 100
@@ -329,5 +330,81 @@ describe('renewing a buy-back', () => {
     // And no next charge on a loan that is finished.
     expect(list).toMatch(/open \? dueDateFor/)
     expect(list).toMatch(/const open = row\.status === 'OPEN'/)
+  })
+})
+
+/**
+ * The figure the dialog shows while a loan is being written.
+ *
+ * Alex, with $50,000 advanced at 1% a month: "$136 a month ... these
+ * numbers don't add up right."
+ *
+ * One per cent of fifty thousand dollars is five hundred dollars. The
+ * dialog multiplied correctly and then handed the answer to the display
+ * formatter, which takes a figure in dirhams and converts it — so five
+ * hundred was read as five hundred dirhams and divided by the exchange
+ * rate on its way to the screen. 500 / 3.6725 = 136. The number had never
+ * been multiplied by that rate; it was divided by it once, from nowhere.
+ */
+describe('one month of interest', () => {
+  const USD_TO_AED = 3.6725
+
+  it('comes back in the currency the principal was in', () => {
+    // Fifty thousand dollars, in cents, at one per cent.
+    expect(monthlyFor(5_000_000, 100)).toBe(50_000)
+    // And the same rate on the same money in dirhams, which is a different
+    // number of a different currency rather than the same one converted.
+    expect(monthlyFor(18_362_100, 100)).toBe(183_621)
+  })
+
+  it('is not the number that was on the screen', () => {
+    /*
+     * The bug, stated as the arithmetic that produced it: take the dollar
+     * answer and divide by the rate, as a dirham-to-display conversion
+     * would, and you get what Alex was shown.
+     */
+    const shown = Math.round(monthlyFor(5_000_000, 100) / USD_TO_AED)
+    expect(shown).toBe(13_615)
+    expect(shown).not.toBe(monthlyFor(5_000_000, 100))
+  })
+
+  it('reaches the screen as $500, which is what the dialog will print', () => {
+    /*
+     * The whole chain, in the numbers from the screenshot, because every
+     * piece of it was individually right and the result was still wrong:
+     * parse what was typed, apply the rate, format in the currency it was
+     * typed in.
+     */
+    const principal = parseMoneyInput('50,000') ?? 0
+    expect(principal).toBe(5_000_000)
+    const monthly = monthlyFor(principal, 100)
+    expect(formatCurrency(monthly, 'USD')).toBe('$500')
+    // And the dirham figure shown beside it.
+    const rates = { AED: RATE_SCALE, USD: Math.round(RATE_SCALE / 3.6725) } as never
+    expect(toBase(monthly, 'USD', rates)).toBe(183_621)
+  })
+
+  it('is the same function the charge rows use', () => {
+    /*
+     * The dialog could not call it — `buyback-service` imports the
+     * database — so it reproduced the arithmetic inline and got the
+     * currency wrong. Moving the sum to a lib is what stops a preview and
+     * a bill being two implementations of one rule.
+     */
+    const dialog = readFileSync('src/components/buybacks/BuybackManager.tsx', 'utf8')
+    expect(dialog).toMatch(/import \{ monthlyFor \} from '@\/lib\/buyback-math'/)
+    expect(dialog).not.toMatch(/Math\.round\(\(principal \* rateBps\) \/ 10_000\)/)
+
+    const service = readFileSync('src/server/services/buyback-service.ts', 'utf8')
+    expect(service).toMatch(/from '@\/lib\/buyback-math'/)
+    expect(service).not.toMatch(/export function monthlyFor/)
+  })
+
+  it('shows the dirham figure too when they are not the same currency', () => {
+    // What the customer is asked for, and what the book records. One
+    // without the other is the half that happened to be on screen.
+    const dialog = readFileSync('src/components/buybacks/BuybackManager.tsx', 'utf8')
+    expect(dialog).toMatch(/formatCurrency\(monthly, currency\)/)
+    expect(dialog).toMatch(/currency === BASE_CURRENCY \? '' : ` · \$\{money\(monthlyBase\)\} recorded`/)
   })
 })

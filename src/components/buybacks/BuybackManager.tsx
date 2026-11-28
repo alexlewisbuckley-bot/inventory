@@ -8,6 +8,9 @@ import {
 } from '@/components/ui'
 import type { MenuItem } from '@/components/ui'
 import { parseMoneyInput } from '@/lib/money'
+import { monthlyFor } from '@/lib/buyback-math'
+import { formatCurrency, toBase } from '@/lib/currency'
+import { BASE_CURRENCY } from '@/lib/enums'
 import { formatDate } from '@/lib/dates'
 import { BUYBACK_STATUS_LABELS, type BuybackStatus, type CurrencyCode } from '@/lib/enums'
 import {
@@ -355,7 +358,7 @@ function RecordBuyback({ open, people, onClose, onDone }: {
   onClose: () => void
   onDone: () => void
 }) {
-  const { money } = useCurrency()
+  const { money, rates } = useCurrency()
   const toast = useToast()
   const [, start] = useTransition()
 
@@ -382,7 +385,23 @@ function RecordBuyback({ open, people, onClose, onDone }: {
 
   const principal = parseMoneyInput(amount) ?? 0
   const rateBps = Math.round((Number(ratePct) || 0) * 100)
-  const monthly = Math.round((principal * rateBps) / 10_000)
+  /*
+   * In the currency it was typed in, which is the currency it will be
+   * charged in.
+   *
+   * Alex: "$50,000 ... 1% ... $136 a month". One per cent of fifty thousand
+   * dollars is five hundred dollars. The multiplication was right; the
+   * display was not. `money()` takes a figure in dirhams and converts it,
+   * and it was being handed a figure already in dollars — so five hundred
+   * was read as five hundred dirhams and divided by the rate on its way to
+   * the screen. The number had never been multiplied by it.
+   *
+   * `monthlyFor` is the function the charge rows use, imported rather than
+   * reproduced, so the amount previewed here and the amount billed cannot
+   * disagree.
+   */
+  const monthly = monthlyFor(principal, rateBps)
+  const monthlyBase = toBase(monthly, currency, rates)
 
   const submit = () => {
     setMessage(null)
@@ -474,7 +493,16 @@ function RecordBuyback({ open, people, onClose, onDone }: {
           onChange={(event) => setRatePct(event.target.value)}
           inputMode="decimal"
           prefix="%"
-          hint={principal > 0 ? `${money(monthly)} a month` : 'As a percentage of what you lent'}
+          /*
+            Both figures when they differ, the way the amount above it
+            already reads: what the customer is asked for, and what the
+            book records. One without the other is the half that happened
+            to be on screen when somebody checked.
+          */
+          hint={principal > 0
+            ? `${formatCurrency(monthly, currency)} a month`
+              + (currency === BASE_CURRENCY ? '' : ` · ${money(monthlyBase)} recorded`)
+            : 'As a percentage of what you lent'}
           error={errors.rateBps}
           required
         />
