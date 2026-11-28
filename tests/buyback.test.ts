@@ -3,7 +3,8 @@ import { describe, expect, it } from 'vitest'
 import {
   dueDateFor, inBase, monthlyFor, periodsElapsed, rateFor, shareOut,
 } from '@/server/services/buyback-service'
-import { RATE_SCALE } from '@/lib/currency'
+import { formatCurrency, RATE_SCALE, toBase } from '@/lib/currency'
+import { parseMoneyInput } from '@/lib/money'
 
 const read = (path: string) => readFileSync(path, 'utf8')
 const AED = (major: number) => major * 100
@@ -365,6 +366,22 @@ describe('one month of interest', () => {
     const shown = Math.round(monthlyFor(5_000_000, 100) / USD_TO_AED)
     expect(shown).toBe(13_615)
     expect(shown).not.toBe(monthlyFor(5_000_000, 100))
+  })
+
+  it('reaches the screen as $500, which is what the dialog will print', () => {
+    /*
+     * The whole chain, in the numbers from the screenshot, because every
+     * piece of it was individually right and the result was still wrong:
+     * parse what was typed, apply the rate, format in the currency it was
+     * typed in.
+     */
+    const principal = parseMoneyInput('50,000') ?? 0
+    expect(principal).toBe(5_000_000)
+    const monthly = monthlyFor(principal, 100)
+    expect(formatCurrency(monthly, 'USD')).toBe('$500')
+    // And the dirham figure shown beside it.
+    const rates = { AED: RATE_SCALE, USD: Math.round(RATE_SCALE / 3.6725) } as never
+    expect(toBase(monthly, 'USD', rates)).toBe(183_621)
   })
 
   it('is the same function the charge rows use', () => {
