@@ -2,10 +2,10 @@ import { and, desc, eq, inArray, isNotNull, isNull, sql } from 'drizzle-orm'
 import { db, withTransaction } from '../db/client'
 import {
   brokerages, buybackCharges, buybacks, customerAliases, customers, sales, watches,
-  xeroImports, xeroInvoices, xeroLinks,
+  xeroImports, xeroInvoices, xeroInvoiceState, xeroLinks,
 } from '../db/schema'
 import { newId } from '@/lib/ids'
-import { NotFoundError, ConflictError } from '@/lib/errors'
+import { NotFoundError, ConflictError, ValidationError } from '@/lib/errors'
 import { BASE_CURRENCY, type CurrencyCode } from '@/lib/enums'
 import { RATE_SCALE, type RateTable } from '@/lib/currency'
 import { getRateTable } from './fx-service'
@@ -14,6 +14,10 @@ import { readTable } from './import-service'
 import { readXeroScreenshots, isScreenshot } from './xero-vision'
 import { saleMoney } from './watch-service'
 import { logger } from '@/lib/logger'
+import {
+  changedSince, invoiceKey, snapshotOf, standingOf,
+  type InvoiceStanding, type SnapshotChange, type SnapshotSource, type XeroSnapshot,
+} from '@/lib/xero-snapshot'
 import {
   parseXeroExport, searchableText, type XeroInvoice,
 } from '@/lib/xero-invoice'
@@ -202,6 +206,16 @@ export async function stageImport(
         bucket: bucketFor(invoice, linkedAt.get(at)?.sales ?? []),
       })
 
+      /*
+       * The invoice's own row, independent of this file.
+       *
+       * One per invoice rather than one per sighting: this is what lets a
+       * settled invoice stay settled across the next overlapping export,
+       * and what lets a changed one come back. The staging writes only
+       * that we have seen it; settling is a decision and happens later.
+       */
+      await noteSighting(importId, invoice)
+
       const match = linkedAt.get(at)
       if (!match) continue
       await writeLinks({ importId, invoiceRowId, invoice, matches: match.sales, byId })
@@ -218,6 +232,165 @@ export async function stageImport(
     matchedCount: matched.reduce((n, m) => n + m.sales.length, 0),
     skippedRows: skipped,
     fromScreenshots,
+  }
+}
+
+/**
+ * Where each invoice stands, by its own key rather than by this file.
+ *
+ * Alex: "it shows every single reconciliation every single time rather
+ * than hiding ones that have already been reconciled."
+ */
+export async function standingFor(
+  invoiceNos: string[],
+): Promise<Map<string, { settledAt: Date | null; settledReason: string | null; snapshot: XeroSnapshot | null }>> {
+  const keys = [...new Set(invoiceNos.map(invoiceKey))].filter(Boolean)
+  const out = new Map<string, { settledAt: Date | null; settledReason: string | null; snapshot: XeroSnapshot | null }>()
+  if (keys.length === 0) return out
+  const rows = await db
+    .select({
+      invoiceKey: xeroInvoiceState.invoiceKey,
+      settledAt: xeroInvoiceState.settledAt,
+      settledReason: xeroInvoiceState.settledReason,
+      snapshot: xeroInvoiceState.settledSnapshot,
+    })
+    .from(xeroInvoiceState)
+    .where(inArray(xeroInvoiceState.invoiceKey, keys))
+  for (const row of rows) {
+    out.set(row.invoiceKey, {
+      settledAt: row.settledAt,
+      settledReason: row.settledReason,
+      snapshot: row.snapshot ?? null,
+    })
+  }
+  return out
+}
+
+/**
+ * We have seen this invoice, in this file, now.
+ *
+ * Deliberately not a settle. Arriving in an export is not a decision about
+ * anything — it is the raw material for one — so this only ever records
+ * that the invoice exists and when it was last heard of. An invoice
+ * already settled keeps its settlement and its snapshot; whether that
+ * settlement still holds is a question for `changedSince`, asked when the
+ * page is built rather than written down here.
+ */
+async function noteSighting(importId: string, invoice: XeroInvoice): Promise<void> {
+  const key = invoiceKey(invoice.invoiceNo)
+  if (!key) return
+  await db
+    .insert(xeroInvoiceState)
+    .values({
+      id: newId('xis'),
+      invoiceKey: key,
+      lastSeenImportId: importId,
+      lastSeenAt: new Date(),
+    })
+    .onConflictDoUpdate({
+      target: xeroInvoiceState.invoiceKey,
+      set: { lastSeenImportId: importId, lastSeenAt: new Date(), updatedAt: new Date() },
+    })
+}
+
+/** Why an invoice stopped being a question. */
+export type SettleReason = 'APPLIED' | 'ACCEPTED' | 'NOT_A_SALE' | 'MANUAL'
+
+/**
+ * This invoice is dealt with, as it currently stands.
+ *
+ * The snapshot is taken here rather than passed in, so what is stored is
+ * what the system itself believes the invoice to be at the moment somebody
+ * settled it — not what a page was showing some seconds earlier.
+ */
+export async function settleInvoice(
+  xeroInvoiceId: string,
+  reason: SettleReason,
+  actor: { id: string },
+): Promise<void> {
+  const [invoice] = await db
+    .select()
+    .from(xeroInvoices)
+    .where(eq(xeroInvoices.id, xeroInvoiceId))
+    .limit(1)
+  if (!invoice) throw new NotFoundError('That invoice could not be found.')
+
+  const key = invoiceKey(invoice.invoiceNo)
+  if (!key) throw new ValidationError('An invoice with no number cannot be settled.')
+
+  const snapshot = snapshotOf(invoice)
+  const now = new Date()
+  await db
+    .insert(xeroInvoiceState)
+    .values({
+      id: newId('xis'),
+      invoiceKey: key,
+      settledAt: now,
+      settledById: actor.id,
+      settledReason: reason,
+      settledSnapshot: snapshot,
+      lastSeenImportId: invoice.importId,
+      lastSeenAt: now,
+    })
+    .onConflictDoUpdate({
+      target: xeroInvoiceState.invoiceKey,
+      set: {
+        settledAt: now,
+        settledById: actor.id,
+        settledReason: reason,
+        settledSnapshot: snapshot,
+        updatedAt: now,
+      },
+    })
+}
+
+/**
+ * Put it back on the list.
+ *
+ * The snapshot goes with the settlement rather than being kept: a
+ * reopened invoice is one nobody has decided about, and leaving the old
+ * figures behind would mean the next settle compared against them.
+ */
+export async function reopenInvoice(xeroInvoiceId: string): Promise<void> {
+  const [invoice] = await db
+    .select({ invoiceNo: xeroInvoices.invoiceNo })
+    .from(xeroInvoices)
+    .where(eq(xeroInvoices.id, xeroInvoiceId))
+    .limit(1)
+  if (!invoice) throw new NotFoundError('That invoice could not be found.')
+  await db
+    .update(xeroInvoiceState)
+    .set({
+      settledAt: null, settledById: null, settledReason: null,
+      settledSnapshot: null, updatedAt: new Date(),
+    })
+    .where(eq(xeroInvoiceState.invoiceKey, invoiceKey(invoice.invoiceNo)))
+}
+
+/**
+ * Where one invoice stands, and what moved if it has.
+ *
+ * Pulled out of the map so the three facts are assembled in one place:
+ * a settled invoice whose figures have changed is not settled any more,
+ * and deciding that in two places is how the count and the list come to
+ * disagree.
+ */
+function standingParts(
+  row: { invoiceNo: string } & SnapshotSource,
+  standings: Awaited<ReturnType<typeof standingFor>>,
+): {
+  standing: InvoiceStanding
+  settledAt: Date | null
+  settledReason: string | null
+  changedSince: SnapshotChange[]
+} {
+  const state = standings.get(invoiceKey(row.invoiceNo))
+  const changes = changedSince(state?.snapshot, snapshotOf(row))
+  return {
+    standing: standingOf(state?.settledAt, changes),
+    settledAt: state?.settledAt ?? null,
+    settledReason: state?.settledReason ?? null,
+    changedSince: changes,
   }
 }
 
@@ -553,6 +726,19 @@ export interface ReviewInvoice {
   /** The alias this invoice's match would be worth remembering as. */
   proposedAlias: { systemName: string; xeroName: string } | null
   looksLikeBuyBack: boolean
+  /**
+   * open, reopened or settled — see `src/lib/xero-snapshot.ts`.
+   *
+   * The worklist's organising fact, and the answer to Alex's "it shows
+   * every single reconciliation every single time". Carried per invoice
+   * rather than per import, because that is the thing being settled.
+   */
+  standing: InvoiceStanding
+  /** When it was settled, for the page to say how long it has been quiet. */
+  settledAt: Date | null
+  settledReason: string | null
+  /** What Xero has changed since. Empty unless the standing is reopened. */
+  changedSince: SnapshotChange[]
 }
 
 export interface Review {
@@ -687,6 +873,13 @@ export async function buildReview(importId: string): Promise<Review> {
     .map(rowToInvoice)
   const exceptions: ReconcileException[] = []
 
+  /*
+   * Where each of these invoices stands, read by its own key rather than
+   * by this import. An invoice settled from a previous file is settled
+   * here too, which is the entire point of the table.
+   */
+  const standings = await standingFor(invoiceRows.map((row) => row.invoiceNo))
+
   const invoices: ReviewInvoice[] = invoiceRows.map((row) => {
     const asInvoice = rowToInvoice(row)
     const links = linksByInvoice.get(row.id) ?? []
@@ -770,6 +963,7 @@ export async function buildReview(importId: string): Promise<Review> {
       sales: reviewSales,
       proposedAlias,
       looksLikeBuyBack: looksLikeBuyBack(asInvoice),
+      ...standingParts(row, standings),
     }
   })
 
@@ -1222,6 +1416,34 @@ export async function applyImport(
     if (seenCharges.length > 0) {
       await db.update(buybackCharges).set({ xeroSeenImportId: importId })
         .where(inArray(buybackCharges.id, seenCharges))
+    }
+
+    /*
+     * And the invoices this import has finished with.
+     *
+     * Alex: "it doesn't need to show every single thing." An invoice is
+     * finished with when it is matched to something and has nothing left
+     * to write — either because its differences were just applied, or
+     * because there were none. Those drop off the worklist and stay off
+     * until Xero changes them.
+     *
+     * Everything else stays open on purpose. An invoice matched to
+     * nothing is an open question however many times it is exported, and
+     * one whose differences somebody declined is a decision not yet made
+     * rather than a decision to leave it. Both are settled by hand, with
+     * a reason, which is a deliberate act and reads as one.
+     */
+    for (const invoice of review.invoices) {
+      if (invoice.bucket === 'NOT_A_SALE') {
+        await settleInvoice(invoice.id, 'NOT_A_SALE', actor)
+        continue
+      }
+      if (invoice.sales.length === 0) continue
+      const outstanding = invoice.sales.some((line) => {
+        const wanted = approvals[line.saleId] ?? []
+        return line.changes.some((change) => !wanted.includes(change.field))
+      })
+      if (!outstanding) await settleInvoice(invoice.id, 'APPLIED', actor)
     }
 
     await db.update(xeroImports)
