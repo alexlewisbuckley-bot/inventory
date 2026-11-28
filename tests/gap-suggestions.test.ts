@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { familyOf } from '@/lib/shopify-map'
 import {
   acceptProposals,
+  emptyMessage,
   gapsOf,
   knownFamily,
   nicknameFrom,
@@ -304,5 +305,52 @@ describe('what is accepted from Claude', () => {
       choices,
     )
     expect(suggestions).toEqual([])
+  })
+})
+
+/**
+ * What the page says when a scan finds nothing.
+ *
+ * Alex, on a scan that proposed nothing for nine blanks: "Claude for this
+ * really should be able to do more to understand the watches ... right now
+ * it's very basic."
+ *
+ * The sentence he was reading said nothing could be proposed "with any
+ * confidence", which is true of exactly one of the four ways a scan ends —
+ * and it was being said about all of them, including the one where there is
+ * no API key and Claude was never asked. `suggestFromClaude` reports that
+ * case by returning quietly rather than by raising, so the page had nothing
+ * to go on except a field it was not reading.
+ */
+describe('a scan that comes back empty', () => {
+  const base = { gaps: 9, asked: 0, aiConfigured: true, notice: null }
+
+  it('does not blame confidence when there was no key to ask with', () => {
+    const said = emptyMessage({ ...base, aiConfigured: false })
+    expect(said).toContain('no API key')
+    expect(said).not.toContain('confidence')
+  })
+
+  it('does not blame confidence when nothing was asked', () => {
+    const said = emptyMessage({ ...base, asked: 0 })
+    expect(said).toContain('not asked')
+    expect(said).not.toContain('would not put its name')
+  })
+
+  it('says so plainly when Claude did look and declined', () => {
+    const said = emptyMessage({ ...base, asked: 9 })
+    expect(said).toContain('asked about 9')
+    expect(said).toContain('would not put its name to an answer')
+  })
+
+  it('leaves the explaining to the notice when there is one', () => {
+    // The notice is printed directly above, and saying it twice in different
+    // words is how two half-explanations get read as two problems.
+    const said = emptyMessage({ ...base, notice: 'the shop’s model list could not be read' })
+    expect(said).toBe('9 blanks. The book had no answer for them either.')
+  })
+
+  it('still says the happy thing when there is nothing to fill', () => {
+    expect(emptyMessage({ ...base, gaps: 0 })).toContain('Nothing is missing')
   })
 })

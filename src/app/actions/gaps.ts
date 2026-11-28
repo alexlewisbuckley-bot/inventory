@@ -3,7 +3,7 @@ import { requireCapability } from '@/server/auth/session'
 import { rateLimit, LIMITS } from '@/server/auth/rate-limit'
 import { findWatches } from '@/server/repositories/watch-repository'
 import { shopVocabulary } from '@/server/services/shopify-service'
-import { suggestFromClaude } from '@/server/services/gap-ai'
+import { gapAiConfigured, suggestFromClaude } from '@/server/services/gap-ai'
 import { suggestFromBook, unresolved, storable, type GapRow, type Suggestion } from '@/lib/gap-suggestions'
 import { HELD_STATUSES } from '@/lib/enums'
 import { logger } from '@/lib/logger'
@@ -26,6 +26,16 @@ export interface GapScanResult {
   gaps: number
   /** Whether Claude was asked at all — unconfigured key, or nothing left to ask about. */
   askedClaude: number
+  /**
+   * Whether there is a key to ask with.
+   *
+   * Without this the page cannot tell "Claude looked and would not commit"
+   * from "Claude was never asked", and it has been saying the first about
+   * both: `suggestFromClaude` returns early and silently when there is no
+   * key, by design, so the only line left to print blamed the confidence of
+   * an answer nobody requested.
+   */
+  aiConfigured: boolean
   /** A reason the AI half produced nothing, shown rather than swallowed. */
   notice?: string
   message?: string
@@ -68,6 +78,7 @@ export async function scanGapsAction(): Promise<GapScanResult> {
     const gaps = fromBook.length + left.reduce((n, entry) => n + entry.fields.length, 0)
 
     const ai = await suggestFromClaude(left, vocabulary.choices)
+    const aiConfigured = await gapAiConfigured()
 
     // A size the shop has no entry for would be accepted, written, and change
     // nothing on the card, because the push drops an unmatched one in
@@ -90,6 +101,7 @@ export async function scanGapsAction(): Promise<GapScanResult> {
       suggestions: offered,
       gaps,
       askedClaude: ai.asked,
+      aiConfigured,
       notice: ai.error ?? undefined,
     }
   } catch (error) {
@@ -99,6 +111,7 @@ export async function scanGapsAction(): Promise<GapScanResult> {
       suggestions: [],
       gaps: 0,
       askedClaude: 0,
+      aiConfigured: false,
       message: 'The scan could not be run. Nothing has been changed.',
     }
   }

@@ -5,7 +5,7 @@ import { BookOpen, Check, Sparkles, Wand2 } from 'lucide-react'
 import { Button, Chip, useToast } from '@/components/ui'
 import { scanGapsAction } from '@/app/actions/gaps'
 import { amendWatchAction } from '@/app/actions/watches'
-import type { Suggestion } from '@/lib/gap-suggestions'
+import { emptyMessage, type Suggestion } from '@/lib/gap-suggestions'
 import { cn } from '@/lib/cn'
 
 /**
@@ -40,6 +40,8 @@ export function GapScanner({ canEdit }: GapScannerProps) {
   const [ran, setRan] = useState(false)
   const [notice, setNotice] = useState<string | null>(null)
   const [gaps, setGaps] = useState(0)
+  const [asked, setAsked] = useState(0)
+  const [aiConfigured, setAiConfigured] = useState(true)
   const [suggestions, setSuggestions] = useState<Suggestion[]>([])
   const [applying, setApplying] = useState<string | null>(null)
 
@@ -54,6 +56,8 @@ export function GapScanner({ canEdit }: GapScannerProps) {
       setRan(true)
       setNotice(result.notice ?? null)
       setGaps(result.gaps)
+      setAsked(result.askedClaude)
+      setAiConfigured(result.aiConfigured)
       setSuggestions(result.suggestions)
       if (!result.ok) toast.error('The scan could not be run', result.message)
     } finally {
@@ -116,11 +120,7 @@ export function GapScanner({ canEdit }: GapScannerProps) {
           )}
 
           {suggestions.length === 0 ? (
-            <p className="text-caption text-content-secondary">
-              {gaps === 0
-                ? 'Nothing is missing — every held watch has a model name and a size.'
-                : `${gaps} ${gaps === 1 ? 'blank' : 'blanks'}, and nothing could be proposed for ${gaps === 1 ? 'it' : 'them'} with any confidence. They need filling in by hand below.`}
-            </p>
+            <p className="text-caption text-content-secondary">{emptyMessage({ gaps, asked, aiConfigured, notice })}</p>
           ) : (
             <>
               <div className="mb-3 flex flex-wrap items-center gap-2">
