@@ -5,6 +5,7 @@ import { findWatches } from '@/server/repositories/watch-repository'
 import { shopVocabulary } from '@/server/services/shopify-service'
 import { gapAiConfigured, suggestFromClaude } from '@/server/services/gap-ai'
 import { suggestFromBook, unresolved, storable, type GapRow, type Suggestion } from '@/lib/gap-suggestions'
+import { tidyProposals, type Tidy, type TidyRow } from '@/lib/vocabulary-tidy'
 import { HELD_STATUSES } from '@/lib/enums'
 import { logger } from '@/lib/logger'
 
@@ -36,6 +37,15 @@ export interface GapScanResult {
    * an answer nobody requested.
    */
   aiConfigured: boolean
+  /**
+   * Words in the book that disagree with how the rest of it is written.
+   *
+   * Not blanks — these fields have values. Alex: "make sure things are
+   * spoken about in the same way ... standerdise any language and
+   * termeonly to keep all data clean." Free: no key, no tokens, the book
+   * and the vocabulary the push already reads.
+   */
+  tidy: Tidy[]
   /** A reason the AI half produced nothing, shown rather than swallowed. */
   notice?: string
   message?: string
@@ -73,6 +83,15 @@ export async function scanGapsAction(): Promise<GapScanResult> {
       caseMaterial: watch.caseMaterial,
     }))
 
+    const spoken: TidyRow[] = result.items.map((watch) => ({
+      id: watch.id,
+      stockNo: watch.stockNo,
+      dial: watch.dial,
+      dialStyle: watch.dialStyle,
+      caseMaterial: watch.caseMaterial,
+      bracelet: watch.bracelet,
+    }))
+
     // The book first, always. It is free, it is instant, and its evidence is
     // records the business wrote itself.
     const fromBook = suggestFromBook(rows)
@@ -90,17 +109,23 @@ export async function scanGapsAction(): Promise<GapScanResult> {
       storable(suggestion.value, suggestion.field, vocabulary.choices),
     )
 
+    // Free, and so never gated on the key or the budget: this reads the
+    // book against the vocabulary the push already fetched.
+    const tidy = tidyProposals(spoken, vocabulary.choices)
+
     logger.info('gap scan', {
       held: rows.length,
       gaps,
       fromBook: fromBook.length,
       fromClaude: ai.suggestions.length,
       offered: offered.length,
+      tidy: tidy.length,
     })
 
     return {
       ok: true,
       suggestions: offered,
+      tidy,
       gaps,
       askedClaude: ai.asked,
       aiConfigured,
@@ -111,6 +136,7 @@ export async function scanGapsAction(): Promise<GapScanResult> {
     return {
       ok: false,
       suggestions: [],
+      tidy: [],
       gaps: 0,
       askedClaude: 0,
       aiConfigured: false,
