@@ -9,13 +9,13 @@ import { brands, locations, owners, suppliers } from '@/server/db/schema'
 import { countUnpriced, findWatches, stockFacets, summariseInventory } from '@/server/repositories/watch-repository'
 import { watchQuerySchema } from '@/lib/validation'
 import {
-  applyFilters, legacyClauses, parseFilters, toSearchParams, WATCH_FIELDS,
+  applyFilters, defaultedFilters, legacyClauses, parseFilters, toSearchParams, WATCH_FIELDS,
 } from '@/lib/filters'
 import { PageHeader } from '@/components/layout/PageHeader'
 import { PageActions } from '@/components/layout/PageActions'
 import { FilterBar } from '@/components/ui/DataList'
 import { ViewBar } from '@/components/ui/DataList'
-import { AVAILABLE_QUERY, inventoryViews } from '@/components/inventory/views'
+import { inventoryViews } from '@/components/inventory/views'
 import { FACET_FIELDS, FindBar } from '@/components/inventory/FindBar'
 import { listViews } from '@/server/services/views-service'
 import { InventoryList } from '@/components/inventory/InventoryList'
@@ -59,32 +59,27 @@ function parseQuery(searchParams: SearchParams) {
     // The V2 grammar, parsed by the one parser that knows the rules. Anything
     // the URL says that the fields do not support is dropped here rather than
     // reaching the query builder.
-    f: parseFilters(toSearchParams(searchParams), WATCH_FIELDS),
+    f: defaultedFilters(parseFilters(toSearchParams(searchParams), WATCH_FIELDS)),
   })
 }
 
 export default async function InventoryPage({ searchParams }: { searchParams: SearchParams }) {
   const user = await requireCapability('watch:read')
 
-  /**
-   * A bare /inventory means stock you hold, not stock you have ever held.
+  /*
+   * A bare /inventory means stock you hold, and says so by showing it
+   * rather than by rewriting the address bar.
    *
-   * Done as a redirect rather than as a default applied when no status filter
-   * is present, because a hidden default would make the URL stop describing
-   * what is on the screen — and the view chips decide which one is lit by
-   * comparing themselves against the URL, so a filter that is real but
-   * invisible would leave every chip dark on the page you land on.
-   *
-   * Only a completely bare URL redirects. /inventory?supplierId=… is somebody
-   * asking a specific question, and answering a different one would be wrong.
-   *
-   * Where the stock is does not appear here at all any more. Stock held away
-   * — in a courier's bag, or in another country — is not filtered off this
-   * list, it is not on it: the repository will not return it whatever the URL
-   * says. Alex: "it doesn't show the filter toggle at all and the only way to
-   * view them is through the location itself."
+   * This used to redirect to `?f=status:isNot:SOLD`, so that the URL
+   * described the screen and the view chips had something to compare
+   * themselves against. Alex: "There is no need for this status is not
+   * sold - let's just have this as default and sold watches can be viewed
+   * in sales." The cost of saying it out loud was a chip in the filter bar
+   * nobody had added and a Filters button reading "1" on a list nobody had
+   * filtered. The exclusion is in `defaultedFilters` now, and the "Stock
+   * you hold" chip lights on the bare page because its query is the bare
+   * page.
    */
-  if (Object.keys(searchParams).length === 0) redirect(`/inventory?${AVAILABLE_QUERY}`)
 
   /**
    * An old link, answered in the grammar the list actually speaks.

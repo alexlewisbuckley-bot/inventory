@@ -15,13 +15,26 @@ import type { BuiltInView } from '@/components/ui/DataList'
  */
 
 /**
- * Everything except sold, as a filter rather than as a hidden default.
+ * Everything except sold, and no longer a filter anybody has to look at.
  *
- * `isNot SOLD` rather than naming the statuses you want, so a status added
- * later shows up in the stock list instead of quietly falling out of it. It
- * keeps returned and written-off stock visible too: they are not available to
- * sell, but they are things you still have to be able to find, and no other
- * view would show them.
+ * Alex: "There is no need for this status is not sold - let's just have
+ * this as default and sold watches can be viewed in sales."
+ *
+ * It used to be a real clause in the URL, put there by a redirect off the
+ * bare page, on the reasoning that a hidden default makes the URL stop
+ * describing the screen. That was the right trade when the chips were the
+ * main way around the list. It stopped being right once the chip was the
+ * only thing in the filter bar on an ordinary day and the Filters button
+ * read "1" for a choice nobody had made — a list that opens pre-filtered
+ * teaches people to clear a filter before they start.
+ *
+ * So the stock list means stock you hold, and the exclusion lives in
+ * `defaultedFilters` where the URL is turned into a query. Say anything
+ * about status — the Sold view, or a filter you add — and yours wins.
+ *
+ * The string stays for the places that still want to say it out loud: a
+ * location's own page, where "Here now" and "Sold" are the two halves of
+ * what that place has held and neither is the obvious default.
  */
 export const AVAILABLE_QUERY = 'f=status%3AisNot%3ASOLD'
 
@@ -104,7 +117,12 @@ export const INVENTORY_VIEWS: readonly BuiltInView[] = [
      * at through that location. A chip promising everything, over a list that
      * is missing five watches, is the one thing worse than not offering it.
      */
-    query: AVAILABLE_QUERY,
+    /*
+     * The bare page. Not `AVAILABLE_QUERY` any more: the exclusion is the
+     * default now, so saying it again would put a chip back on the screen
+     * and light this view only for people who had clicked it.
+     */
+    query: '',
     description: 'Everything on the books here — stock held away is on its location',
   },
   {

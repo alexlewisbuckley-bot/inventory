@@ -3,6 +3,7 @@ import {
   boolean, customType, date, index, integer, jsonb, pgTable, primaryKey, text, timestamp, uniqueIndex,
   type AnyPgColumn,
 } from 'drizzle-orm/pg-core'
+import type { XeroSnapshot } from '@/lib/xero-snapshot'
 import {
   ACTIVITY_DIRECTIONS, ACTIVITY_TYPES, AUDIT_ACTIONS, BOX_PAPERS, CONDITIONS, CONTACT_CHANNELS,
   CURRENCIES, CUSTOMER_STATUSES, CUSTOMER_TIERS, CUSTOMER_TYPES, DEAL_STAGES, DELIVERY_STATUSES, DENSITIES,
@@ -2736,6 +2737,52 @@ export const xeroLinks = pgTable(
     createdAt: createdAt(),
   },
   (t) => ({ invoiceIdx: index('xero_links_invoice_idx').on(t.xeroInvoiceId) }),
+)
+
+/**
+ * An invoice that outlives the file it arrived in.
+ *
+ * Alex: "it shows every single reconciliation every single time rather than
+ * hiding ones that have already been reconciled."
+ *
+ * Every other table here hangs off the import — `xero_invoices` and
+ * `xero_links` both carry `importId` and cascade with it — so there was
+ * nowhere to record that an invoice had been dealt with, only that it
+ * appeared in a file. One row per invoice rather than per sighting is what
+ * lets the worklist get shorter.
+ *
+ * See `src/lib/xero-snapshot.ts` for the comparison this table feeds.
+ */
+export const xeroInvoiceState = pgTable(
+  'xero_invoice_state',
+  {
+    id: text('id').primaryKey(),
+    /** The number, upper-cased and stripped: INV-77, inv 77 and INV77 are one. */
+    invoiceKey: text('invoice_key').notNull(),
+    /** Xero's own id, once there is a connection to learn it from. */
+    xeroGuid: text('xero_guid'),
+    /** Null while there is still a question about this invoice. */
+    settledAt: timestamp('settled_at', { withTimezone: true }),
+    settledById: text('settled_by_id').references(() => users.id, { onDelete: 'set null' }),
+    /** APPLIED, ACCEPTED, NOT_A_SALE or MANUAL — why it stopped being a question. */
+    settledReason: text('settled_reason'),
+    /**
+     * The figures as they stood when it was settled.
+     *
+     * A snapshot, not a hash: the question on the next import is not "did
+     * this change" but "what changed", and a total that moved from 183,621
+     * to 180,000 has to be able to say so.
+     */
+    settledSnapshot: jsonb('settled_snapshot').$type<XeroSnapshot | null>(),
+    lastSeenImportId: text('last_seen_import_id')
+      .references(() => xeroImports.id, { onDelete: 'set null' }),
+    lastSeenAt: timestamp('last_seen_at', { withTimezone: true }),
+    createdAt: createdAt(),
+    updatedAt: updatedAt(),
+  },
+  (t) => ({
+    keyIdx: uniqueIndex('xero_invoice_state_key_idx').on(t.invoiceKey),
+  }),
 )
 
 /**
