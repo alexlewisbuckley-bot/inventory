@@ -23,8 +23,24 @@ import { cardGaps, familyOf, sizeOf, type SyncWatch } from './shopify-map'
  * instead of a search. Nothing reaches a watch until somebody accepts it.
  */
 
-/** The two things a card needs that a reference can actually settle. */
-export type GapField = 'modelName' | 'caseSizeMm'
+/**
+ * The blanks a reference number can actually settle.
+ *
+ * Alex: "surely claude knows a 126500LN is a panda". It does, and the
+ * nickname is its own field here — "Hulk", "Pepsi", "Root Beer" — so asking
+ * for it costs nothing beyond the watches already in the batch.
+ *
+ * Case material joins it because the reference genuinely carries it: Rolex
+ * encodes the metal in the trailing digits, and the shop keeps a `material`
+ * list to check an answer against, which is what makes the asking binding.
+ *
+ * Dial, dial style and bracelet are deliberately NOT here, and the reason is
+ * the same one that keeps dial off the list below: a 126500LN ships with a
+ * white dial and a black one, and a 126334 leaves the shop on an Oyster or a
+ * Jubilee. The reference does not settle them, so proposing them from it is
+ * guessing in the costume of an inference. They belong to the photograph.
+ */
+export type GapField = 'modelName' | 'caseSizeMm' | 'nickname' | 'caseMaterial'
 
 export interface Suggestion {
   watchId: string
@@ -41,10 +57,13 @@ export interface Suggestion {
 }
 
 /** What this needs off a watch. A subset of the row the content page already has. */
-export interface GapRow extends Pick<SyncWatch, 'model' | 'modelName' | 'caseSizeMm'> {
+export interface GapRow
+  extends Pick<SyncWatch, 'model' | 'modelName' | 'caseSizeMm' | 'caseMaterial'> {
   id: string
   stockNo: number
   brandName: string
+  /** What the piece is asked for by, where the trade has a name for it. */
+  nickname: string | null
 }
 
 /**
@@ -61,7 +80,7 @@ export interface GapRow extends Pick<SyncWatch, 'model' | 'modelName' | 'caseSiz
  * worth more damage than every blank dial in the book. The photograph is where
  * that answer lives; this is not that feature.
  */
-const SETTLED_BY_REFERENCE: readonly GapField[] = ['modelName', 'caseSizeMm']
+const SETTLED_BY_REFERENCE: readonly GapField[] = ['modelName', 'caseSizeMm', 'nickname', 'caseMaterial']
 
 /** Case-insensitively, ignoring the punctuation dealers vary. 5740/1G-001 = 5740 1g 001. */
 export function sameReference(a: string | null, b: string | null): boolean {
@@ -70,12 +89,27 @@ export function sameReference(a: string | null, b: string | null): boolean {
   return left.length > 0 && left === key(b)
 }
 
-/** Which of the two a watch is actually missing, read off the card's own test. */
+/**
+ * Which blanks a watch actually has.
+ *
+ * Alex: "it doesn't need to consider information that is already there and
+ * waste tokens only blanks." So this is the whole economy of the feature —
+ * nothing already recorded is ever named in a prompt, and a watch with
+ * nothing missing never reaches the batch at all.
+ *
+ * The first two come off `cardGaps`, which is the card's own test for
+ * whether it can be filled. The other two are read directly, because the
+ * card does not need them: a product card is perfectly fillable with no
+ * nickname on it. They are blanks in the book rather than holes in the
+ * shop window, and this worklist is for both.
+ */
 export function gapsOf(row: GapRow): GapField[] {
   const gaps = cardGaps(row)
   const fields: GapField[] = []
   if (gaps.includes('model')) fields.push('modelName')
   if (gaps.includes('size')) fields.push('caseSizeMm')
+  if (!row.nickname?.trim()) fields.push('nickname')
+  if (!row.caseMaterial?.trim()) fields.push('caseMaterial')
   return fields.filter((field) => SETTLED_BY_REFERENCE.includes(field))
 }
 
@@ -85,6 +119,8 @@ function valueOf(row: GapRow, field: GapField): string | null {
     const size = sizeOf(row)
     return size ? String(size) : null
   }
+  if (field === 'nickname') return row.nickname?.trim() || null
+  if (field === 'caseMaterial') return row.caseMaterial?.trim() || null
   const family = familyOf(row)
   return family ? (row.modelName?.trim() ?? null) : null
 }
@@ -167,12 +203,32 @@ export function unresolved(rows: GapRow[], found: Suggestion[]): Array<{ row: Ga
  * unchanged.
  */
 export function storable(value: string, field: GapField, choices: Record<string, string[]>): boolean {
-  if (field !== 'caseSizeMm') return true
-  const sizes = choices.case_size
-  // No vocabulary read (the shop is unreachable, or not configured) is not
-  // evidence of absence — offer the suggestion rather than silently withhold.
-  if (!sizes?.length) return true
-  return sizes.some((size) => size.toLowerCase().replace(/[^0-9]/g, '') === value.replace(/[^0-9]/g, ''))
+  if (field === 'caseSizeMm') {
+    const sizes = choices.case_size
+    // No vocabulary read (the shop is unreachable, or not configured) is not
+    // evidence of absence — offer the suggestion rather than silently withhold.
+    if (!sizes?.length) return true
+    return sizes.some((size) => size.toLowerCase().replace(/[^0-9]/g, '') === value.replace(/[^0-9]/g, ''))
+  }
+  /*
+   * A material the shop has no entry for is dropped by the push in exactly
+   * the same silence a size is, so the same rule applies: better to leave
+   * the gap than to have somebody accept a value and find the card
+   * unchanged. See resolveMetafields.
+   */
+  if (field === 'caseMaterial') {
+    const metals = choices.material
+    if (!metals?.length) return true
+    const key = (text: string) => text.toLowerCase().replace(/[^a-z0-9]+/g, '')
+    return metals.some((metal) => key(metal) === key(value))
+  }
+  /*
+   * A nickname is not a shop field and has no list to be checked against.
+   * It is the one answer here that nothing can verify mechanically, which
+   * is why it is taken on high confidence only and shown with Claude's
+   * reasoning beside it for a dealer to agree with or not.
+   */
+  return true
 }
 
 /**
@@ -219,6 +275,10 @@ export interface Proposal {
   stock_no: number
   family: string
   case_size_mm: number
+  /** What the trade calls it — "Hulk", "Panda" — or empty where it has no name. */
+  nickname: string
+  /** The metal, off the shop's own material list, or empty. */
+  case_material: string
   confidence: string
   reasoning: string
 }
@@ -289,6 +349,45 @@ export function acceptProposals(
         dropped += 1
       }
     }
+
+    /*
+     * The nickname, where the trade has one.
+     *
+     * Most watches do not: a Datejust 126334 is a Datejust and nothing
+     * else, and an empty string is the right answer for it rather than a
+     * failure. So an empty one is passed over in silence instead of
+     * counted as dropped — dropped means an answer was refused, and no
+     * answer was offered here.
+     */
+    const nickname = String(proposal.nickname ?? '').trim()
+    if (item.fields.includes('nickname') && nickname) {
+      suggestions.push({
+        watchId: item.row.id,
+        stockNo: item.row.stockNo,
+        reference: item.row.model,
+        field: 'nickname',
+        value: nickname.slice(0, 40),
+        source: 'claude',
+        evidence,
+      })
+    }
+
+    const material = String(proposal.case_material ?? '').trim()
+    if (item.fields.includes('caseMaterial') && material) {
+      if (storable(material, 'caseMaterial', choices)) {
+        suggestions.push({
+          watchId: item.row.id,
+          stockNo: item.row.stockNo,
+          reference: item.row.model,
+          field: 'caseMaterial',
+          value: material,
+          source: 'claude',
+          evidence,
+        })
+      } else {
+        dropped += 1
+      }
+    }
   }
 
   return { suggestions, dropped }
@@ -318,7 +417,10 @@ export function emptyMessage({ gaps, asked, aiConfigured, notice }: {
   aiConfigured: boolean
   notice: string | null
 }): string {
-  if (gaps === 0) return 'Nothing is missing — every held watch has a model name and a size.'
+  if (gaps === 0) {
+    return 'Nothing is missing — every held watch has a model name, a size, a metal'
+      + ' and a nickname where the trade has one for it.'
+  }
 
   const blanks = `${gaps} ${gaps === 1 ? 'blank' : 'blanks'}`
   // The notice already says what went wrong, printed above this line.
