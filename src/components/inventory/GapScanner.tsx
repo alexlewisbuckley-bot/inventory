@@ -31,6 +31,8 @@ export interface GapScannerProps {
 const FIELD_LABEL: Record<Suggestion['field'], string> = {
   modelName: 'Model name',
   caseSizeMm: 'Size',
+  nickname: 'Nickname',
+  caseMaterial: 'Material',
 }
 
 export function GapScanner({ canEdit }: GapScannerProps) {

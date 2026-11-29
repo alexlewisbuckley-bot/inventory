@@ -69,6 +69,8 @@ export async function scanGapsAction(): Promise<GapScanResult> {
       model: watch.model,
       modelName: watch.modelName,
       caseSizeMm: watch.caseSizeMm,
+      nickname: watch.nickname,
+      caseMaterial: watch.caseMaterial,
     }))
 
     // The book first, always. It is free, it is instant, and its evidence is

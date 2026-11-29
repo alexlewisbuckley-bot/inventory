@@ -19,32 +19,66 @@ const watch = (over: Partial<GapRow> & Pick<GapRow, 'id' | 'stockNo' | 'model'>)
   brandName: 'Rolex',
   modelName: null,
   caseSizeMm: null,
+  nickname: null,
+  caseMaterial: null,
   ...over,
 })
 
 describe('which gaps are worth proposing an answer for', () => {
-  it('asks for a model name and a size when neither is recorded', () => {
-    expect(gapsOf(watch({ id: 'a', stockNo: 1, model: '126334' }))).toEqual(['modelName', 'caseSizeMm'])
+  it('asks for every blank a reference can settle', () => {
+    expect(gapsOf(watch({ id: 'a', stockNo: 1, model: '126334' })))
+      .toEqual(['modelName', 'caseSizeMm', 'nickname', 'caseMaterial'])
   })
 
-  it('asks for nothing once both are there', () => {
-    const filled = watch({ id: 'a', stockNo: 1, model: '126334', modelName: 'Datejust 41', caseSizeMm: 41 })
+  it('asks for nothing once they are all there', () => {
+    const filled = watch({
+      id: 'a', stockNo: 1, model: '126334',
+      modelName: 'Datejust 41', caseSizeMm: 41, nickname: 'Wimbledon', caseMaterial: 'Steel',
+    })
     expect(gapsOf(filled)).toEqual([])
+  })
+
+  it('never asks about a field that is already filled in', () => {
+    /*
+     * The economy of the whole feature. Alex: "it doesn't need to consider
+     * information that is already there and waste tokens only blanks."
+     * Every field recorded is a field absent from the prompt.
+     */
+    const half = watch({
+      id: 'a', stockNo: 1, model: '126334', modelName: 'Datejust 41', caseMaterial: 'Steel',
+    })
+    expect(gapsOf(half)).toEqual(['nickname'])
+    // Whitespace is not a value. " " in a cell is a blank somebody tabbed past.
+    const blank = watch({ id: 'b', stockNo: 2, model: '126334', nickname: '  ', caseMaterial: ' ' })
+    expect(gapsOf(blank)).toContain('nickname')
+    expect(gapsOf(blank)).toContain('caseMaterial')
   })
 
   it('reads the size out of the modelName, like the card does', () => {
     // "Datejust 41" carries its own size, so this watch is not missing one
     // even with caseSizeMm empty — sizeOf finds it, and so must this.
-    const named = watch({ id: 'a', stockNo: 1, model: '126334', modelName: 'Datejust 41' })
+    const named = watch({
+      id: 'a', stockNo: 1, model: '126334',
+      modelName: 'Datejust 41', nickname: 'Wimbledon', caseMaterial: 'Steel',
+    })
     expect(gapsOf(named)).toEqual([])
   })
 
-  it('never proposes a dial, whatever is missing', () => {
-    // A reference settles the model and the size and does not settle the
-    // dial: 126334 is blue, silver, green and five others. The field is
-    // deliberately outside this feature.
+  it('never proposes a dial or a bracelet, whatever is missing', () => {
+    /*
+     * A reference settles the model, the size, the metal and the name the
+     * trade uses. It does not settle the dial — 126334 is blue, silver,
+     * green and five others — and it does not settle the bracelet, because
+     * the same reference leaves the shop on an Oyster or a Jubilee.
+     *
+     * Those are the photograph's to answer, not the number's. A nickname is
+     * on this list and a dial is not, and the difference is not how useful
+     * they would be: it is whether the reference actually knows.
+     */
     const bare = watch({ id: 'a', stockNo: 1, model: '126334' })
     expect(gapsOf(bare)).not.toContain('dial')
+    expect(gapsOf(bare)).not.toContain('dialStyle')
+    expect(gapsOf(bare)).not.toContain('bracelet')
   })
 })
 
@@ -124,15 +158,41 @@ describe('answering from the book', () => {
 })
 
 describe('what is left for Claude', () => {
+  /*
+   * Named and metalled throughout, so these two read what they are about —
+   * which gaps survive the book — rather than being a running tally of how
+   * many fields the feature covers this month.
+   */
+  const settled = { nickname: 'Wimbledon', caseMaterial: 'Steel' }
+
   it('passes on only the gaps the book could not answer', () => {
     const rows = [
-      watch({ id: 'a', stockNo: 1534, model: '126334', modelName: 'Datejust 41', caseSizeMm: 41 }),
-      watch({ id: 'b', stockNo: 1588, model: '126334' }),
-      watch({ id: 'c', stockNo: 1573, model: '86348SAJOR' }),
+      watch({ id: 'a', stockNo: 1534, model: '126334', modelName: 'Datejust 41', caseSizeMm: 41, ...settled }),
+      watch({ id: 'b', stockNo: 1588, model: '126334', ...settled }),
+      watch({ id: 'c', stockNo: 1573, model: '86348SAJOR', ...settled }),
     ]
     const left = unresolved(rows, suggestFromBook(rows))
     expect(left.map((entry) => entry.row.stockNo)).toEqual([1573])
     expect(left[0].fields).toEqual(['modelName', 'caseSizeMm'])
+  })
+
+  it('answers a nickname and a metal from the book before asking anybody', () => {
+    /*
+     * The book is the better answer for the new fields too, and for the
+     * same reason it was for the other two: eight 116610LVs already filed
+     * as a Hulk in steel are better evidence about a ninth than anybody's
+     * recollection, and they cost nothing to consult.
+     */
+    const rows = [
+      watch({ id: 'a', stockNo: 1, model: '116610LV', modelName: 'Submariner Date 40', caseSizeMm: 40, nickname: 'Hulk', caseMaterial: 'Steel' }),
+      watch({ id: 'b', stockNo: 2, model: '116610LV', modelName: 'Submariner Date 40', caseSizeMm: 40 }),
+    ]
+    const found = suggestFromBook(rows).filter((entry) => entry.watchId === 'b')
+    expect(found.map((entry) => [entry.field, entry.value]))
+      .toEqual([['nickname', 'Hulk'], ['caseMaterial', 'Steel']])
+    expect(found[0].source).toBe('book')
+    // And having answered them, it does not then ask Claude the same thing.
+    expect(unresolved(rows, suggestFromBook(rows))).toEqual([])
   })
 })
 
@@ -158,6 +218,45 @@ describe('only offering a size the shop can store', () => {
     // withholding every suggestion because Shopify is down is the wrong
     // failure. The push would skip an unmatched size anyway.
     expect(storable('39', 'caseSizeMm', {})).toBe(true)
+  })
+})
+
+describe('only offering a metal the shop can file', () => {
+  /*
+   * The same rule as the size, and it exists for the same reason: the push
+   * drops an unmatched material in silence, so accepting one would change
+   * the record and leave the card exactly as it was.
+   *
+   * It is also what makes "choose from the supplied list" a rule rather
+   * than a request. The prompt asks; this refuses.
+   */
+  const choices = { material: ['Oystersteel', 'Yellow gold', 'White gold', 'Everose gold'] }
+
+  it('offers a metal the shop has an entry for', () => {
+    expect(storable('Oystersteel', 'caseMaterial', choices)).toBe(true)
+    // Spelled the way a dealer would, rather than the way the list is cased.
+    expect(storable('yellow gold', 'caseMaterial', choices)).toBe(true)
+    expect(storable('Everose Gold', 'caseMaterial', choices)).toBe(true)
+  })
+
+  it('withholds one it has not, however plausible', () => {
+    expect(storable('Titanium', 'caseMaterial', choices)).toBe(false)
+    expect(storable('Platinum', 'caseMaterial', choices)).toBe(false)
+  })
+
+  it('offers everything when the shop could not be read', () => {
+    expect(storable('Titanium', 'caseMaterial', {})).toBe(true)
+  })
+
+  it('never withholds a nickname on these grounds', () => {
+    /*
+     * A nickname is not a shop field and has no list behind it, so there is
+     * nothing to check it against. That is exactly why it is taken on high
+     * confidence only, and shown with Claude's reasoning for a dealer to
+     * agree with — the check a list would have done is done by a person.
+     */
+    expect(storable('Hulk', 'nickname', choices)).toBe(true)
+    expect(storable('Root Beer', 'nickname', {})).toBe(true)
   })
 })
 
@@ -226,11 +325,15 @@ describe('what is accepted from Claude', () => {
     case_size: ['28mm', '39mm', '40mm', '41mm'],
   }
   const asked = (stockNo: number, reference: string, fields: GapField[] = ['modelName', 'caseSizeMm']) => ({
-    row: { id: `w${stockNo}`, stockNo, brandName: 'Rolex', model: reference, modelName: null, caseSizeMm: null },
+    row: {
+      id: `w${stockNo}`, stockNo, brandName: 'Rolex', model: reference,
+      modelName: null, caseSizeMm: null, nickname: null, caseMaterial: null,
+    },
     fields,
   })
   const said = (over: Partial<Proposal> & Pick<Proposal, 'stock_no'>): Proposal => ({
-    family: '', case_size_mm: 0, confidence: 'high', reasoning: 'because', ...over,
+    family: '', case_size_mm: 0, nickname: '', case_material: '',
+    confidence: 'high', reasoning: 'because', ...over,
   })
 
   it('takes a confident answer whose family the shop has', () => {

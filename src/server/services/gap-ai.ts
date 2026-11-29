@@ -71,14 +71,16 @@ Rules, in order of importance:
 1. Choose the family from the supplied list, copied exactly. Never invent one. If the correct family is not on the list, return an empty string for it — that is a useful answer and the right one.
 2. Say "low" confidence unless the reference is one you genuinely recognise. A reference you are reconstructing from its prefix is low confidence. There is no penalty for low confidence and a real cost to a wrong name reaching a live shop window.
 3. Give the case size only as a whole number of millimetres, and only where the reference settles it. 0 otherwise.
-4. Do not report a dial colour, and do not infer one. A reference does not determine a dial.
-5. Reasoning is one short sentence a watch dealer would accept: what the reference is, and how you know.
+4. Give the nickname only where the trade genuinely uses one for that reference — Hulk, Pepsi, Panda, Batman, Root Beer, Wimbledon. Most watches have none, and an empty string is the correct answer for them, not a failure. Never invent one, never repeat the model name as a nickname, and never use a dial colour as one.
+5. Choose the case material from the supplied list, copied exactly, and only where the reference settles the metal. Empty string otherwise.
+6. Do not report a dial colour, a dial style or a bracelet, and do not infer them. A reference does not determine any of the three: the same reference ships with more than one dial and leaves on more than one bracelet.
+7. Reasoning is one short sentence a watch dealer would accept: what the reference is, and how you know.
 
 Accuracy over coverage. Every answer is reviewed by a dealer who knows these watches, and a confident wrong answer wastes more of their time than no answer at all.`
 
 const TOOL: Anthropic.Tool = {
   name: 'propose_models',
-  description: 'Report the family and case size for each watch you can identify from its reference.',
+  description: 'Report what the reference settles for each watch: family, case size, nickname and case material.',
   input_schema: {
     type: 'object',
     properties: {
@@ -98,6 +100,16 @@ const TOOL: Anthropic.Tool = {
               type: 'integer',
               description: 'Case diameter in whole millimetres. 0 if the reference does not settle it.',
             },
+            nickname: {
+              type: 'string',
+              description:
+                'What the trade calls this reference — Hulk, Pepsi, Panda. Empty string if it has no nickname, which is the normal case. Never the model name and never a dial colour.',
+            },
+            case_material: {
+              type: 'string',
+              description:
+                'The metal, copied exactly from the supplied list of case materials. Empty string if the right one is not on the list or the reference does not settle it.',
+            },
             confidence: {
               type: 'string',
               enum: ['high', 'low'],
@@ -105,7 +117,7 @@ const TOOL: Anthropic.Tool = {
             },
             reasoning: { type: 'string', description: 'One short sentence: what it is and how you know.' },
           },
-          required: ['stock_no', 'family', 'case_size_mm', 'confidence', 'reasoning'],
+          required: ['stock_no', 'family', 'case_size_mm', 'nickname', 'case_material', 'confidence', 'reasoning'],
         },
       },
     },
@@ -140,7 +152,15 @@ export async function suggestFromClaude(
 
   const asked = batch
     .map((item) => {
-      const wants = item.fields.map((f) => (f === 'modelName' ? 'model name' : 'case size')).join(' and ')
+      const WORDS: Record<string, string> = {
+        modelName: 'model name',
+        caseSizeMm: 'case size',
+        nickname: 'nickname',
+        caseMaterial: 'case material',
+      }
+      // Only the blanks. A field already recorded is never named here, which
+      // is the whole of what keeps a scan of two hundred watches cheap.
+      const wants = item.fields.map((f) => WORDS[f] ?? f).join(' and ')
       return `- stock ${item.row.stockNo}: ${item.row.brandName} reference ${item.row.model} — missing ${wants}`
     })
     .join('\n')
@@ -149,6 +169,9 @@ export async function suggestFromClaude(
     `Families the website uses (choose only from these, copied exactly):\n${choices.model.join('\n')}`,
     choices.case_size?.length
       ? `\nCase sizes the website can store:\n${choices.case_size.join(', ')}`
+      : '',
+    choices.material?.length
+      ? `\nCase materials the website uses (choose only from these, copied exactly):\n${choices.material.join(', ')}`
       : '',
     `\nWatches:\n${asked}`,
     '\nCall propose_models with one entry per watch.',
