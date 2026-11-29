@@ -542,3 +542,29 @@ export function toSearchParams(
   }
   return params
 }
+
+/**
+ * The stock list means stock you hold, without saying so in the URL.
+ *
+ * Alex: "There is no need for this status is not sold - let's just have
+ * this as default and sold watches can be viewed in sales."
+ *
+ * Sold stock was excluded by a real clause, put in the URL by a redirect
+ * off the bare page. That kept the URL describing the screen, which is
+ * worth something — but it also meant the filter bar opened with a chip
+ * nobody had added and the Filters button read "1" before anybody had
+ * filtered anything, which teaches people to clear a filter before they
+ * start. A sold watch is a sale, and Sales is where sales are read.
+ *
+ * Applied where the URL becomes a query rather than in the repository, so
+ * it is one line from the page that owns the rule and the repository goes
+ * on answering exactly what it was asked.
+ *
+ * Say anything at all about status and yours wins — the Sold view, a
+ * status filter you add by hand, a link somebody sent you. The default is
+ * only for a question that did not mention it.
+ */
+export function defaultedFilters(clauses: FilterClause[]): FilterClause[] {
+  if (clauses.some((clause) => clause.field === 'status')) return clauses
+  return [...clauses, { field: 'status', operator: 'isNot', values: ['SOLD'] }]
+}

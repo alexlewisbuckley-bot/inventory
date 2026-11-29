@@ -1,9 +1,9 @@
 import { describe, expect, it } from 'vitest'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { WATCH_FIELDS } from '@/lib/filters'
+import { defaultedFilters, WATCH_FIELDS, type FilterClause } from '@/lib/filters'
 import { withoutDescription } from '@/lib/shopify-metafields'
-import { AVAILABLE_QUERY, inventoryViews } from '@/components/inventory/views'
+import { inventoryViews } from '@/components/inventory/views'
 
 const read = (path: string) => readFileSync(join(process.cwd(), path), 'utf8')
 
@@ -85,20 +85,52 @@ describe('where the stock list opens', () => {
     // A chip saying "All locations" over a list missing five watches is the
     // one thing worse than not offering it.
     const all = inventoryViews().find((view) => view.id === 'all')
-    expect(all?.query).toBe(AVAILABLE_QUERY)
     expect(all?.description).toContain('held away is on its location')
+    /*
+     * And it is the bare page now, not `AVAILABLE_QUERY`. Alex: "There is
+     * no need for this status is not sold - let's just have this as
+     * default." Saying the exclusion out loud in the view's query would
+     * put the chip straight back on the screen.
+     */
+    expect(all?.query).toBe('')
   })
 
-  it('redirects a bare URL to the view, so the chip lights up', () => {
-    // ViewBar compares the URL against each view's query as a set, so the
-    // landing URL and the first view have to be the same string or the page
-    // you arrive on has no chip lit at all.
+  it('lands on the view it lights, without rewriting the address bar', () => {
+    /*
+     * ViewBar compares the URL against each view's query as a set, so the
+     * landing URL and the first view have to agree or the page you arrive
+     * on has no chip lit at all. They used to agree by the page
+     * redirecting a bare URL to the view's query; they agree now by the
+     * view's query being the bare URL, which costs the reader nothing.
+     */
     const page = read('src/app/(app)/inventory/page.tsx')
-    expect(page).toContain('redirect(`/inventory?${AVAILABLE_QUERY}`)')
+    expect(page).not.toContain('redirect(`/inventory?${AVAILABLE_QUERY}`)')
+    expect(inventoryViews().find((view) => view.id === 'all')?.query).toBe('')
+
+    // The exclusion still happens — where the URL becomes a query, rather
+    // than in the URL itself.
+    expect(page).toMatch(/f: defaultedFilters\(parseFilters\(/)
+
     // And it no longer computes which locations to exclude, because the list
     // is not excluding them — it never had them.
     expect(page).not.toContain('awayLocations')
     expect(page).not.toContain('toHandQuery')
+  })
+
+  it('still means stock you hold, and yields to anything you say about status', () => {
+    /*
+     * The whole of the rule, which is two lines and one of them is the
+     * exception: a question that mentions status is answered as asked —
+     * the Sold view, a filter added by hand, a link somebody sent.
+     */
+    expect(defaultedFilters([])).toEqual([
+      { field: 'status', operator: 'isNot', values: ['SOLD'] },
+    ])
+    const sold: FilterClause[] = [{ field: 'status', operator: 'is', values: ['SOLD'] }]
+    expect(defaultedFilters(sold)).toEqual(sold)
+    // A clause about something else does not count as mentioning status.
+    const brand: FilterClause[] = [{ field: 'brandId', operator: 'is', values: ['b1'] }]
+    expect(defaultedFilters(brand)).toHaveLength(2)
   })
 
   it('leaves held-away stock off the list whatever the URL asks for', () => {
