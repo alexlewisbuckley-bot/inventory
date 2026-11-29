@@ -797,10 +797,35 @@ export async function stockByLocation() {
     .orderBy(asc(locations.sortOrder))
 }
 
-/** Watches with no estimated sale price — a data-quality worklist. */
+/**
+ * Watches with no estimated sale price — a data-quality worklist.
+ *
+ * Counted exactly as the list it opens counts them, because it is a badge on
+ * a link and a badge that disagrees with its own destination is worse than no
+ * badge: Alex was looking at "Unpriced stock 64" over a list with nothing in
+ * it. Two things were wrong and they hid each other, because both were off by
+ * about the same amount.
+ *
+ * `onHandStock` was missing, so it counted stock standing in Hong Kong and in
+ * a courier's bag — deliberately absent from the stock list, so unreachable
+ * from the very link the number was printed on. This is the third time that
+ * rule has been left off a count; see `predicates.ts`, which exists because
+ * Today once read 294 held beside a sidebar reading 198.
+ *
+ * And the statuses were `IN_STOCK, RESERVED`, which is the stale pair the
+ * "Needs a price" view was already corrected away from: a watch with a
+ * deposit taken on it that nobody ever priced is the single most expensive
+ * one to miss, and it was missing from the one number that would have caught
+ * it.
+ */
 export async function countUnpriced(): Promise<number> {
   const rows = await db.select({ value: count() }).from(watches)
-    .where(and(isNull(watches.deletedAt), isNull(watches.estSaleGbp), inArray(watches.status, ['IN_STOCK', 'RESERVED'])))
+    .where(and(
+      isNull(watches.deletedAt),
+      isNull(watches.estSaleGbp),
+      onHandStock(),
+      inArray(watches.status, ['IN_STOCK', 'RESERVED', 'SALE_AGREED']),
+    ))
   return Number(rows[0]?.value ?? 0)
 }
 

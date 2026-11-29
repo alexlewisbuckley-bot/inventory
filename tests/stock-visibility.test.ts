@@ -83,6 +83,33 @@ describe('stock we cannot put our hands on', () => {
     expect(snapshot.match(/onHandStock\(\)/g) ?? []).toHaveLength(3)
   })
 
+  it('counts the same unpriced stock the badge links to', () => {
+    /*
+     * The third query to forget the rule, and the one that showed it off
+     * best: Alex photographed "Unpriced stock 64" sitting over a list with
+     * nothing in it. The badge was counting watches in Hong Kong and in a
+     * courier's bag — stock the list it links to will not show, so a number
+     * nobody could act on from the link it was printed on.
+     *
+     * Bounded to the function, because an unbounded slice runs to the end of
+     * the file and passes on somebody else's `onHandStock()`.
+     */
+    const repo = read('src/server/repositories/watch-repository.ts')
+    const start = repo.indexOf('export async function countUnpriced')
+    const body = repo.slice(start, repo.indexOf('}', repo.indexOf('return Number', start)))
+    expect(start).toBeGreaterThan(-1)
+    expect(body).toContain('onHandStock()')
+
+    /*
+     * And the statuses, which were the second half of the same fault.
+     * `IN_STOCK, RESERVED` is the stale pair the "Needs a price" view was
+     * already moved off: a watch with a deposit taken on it that nobody
+     * priced is the most expensive one to miss, and this was the number
+     * that should have caught it.
+     */
+    expect(body).toContain("'SALE_AGREED'")
+  })
+
   it('still lets a location show its own stock', () => {
     /*
      * The whole point of the rule is that this stock is trackable from the
