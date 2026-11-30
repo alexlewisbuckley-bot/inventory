@@ -8,6 +8,7 @@ import { getRateTable } from './fx-service'
 import { BASE_CURRENCY, type CurrencyCode, type SaleChannel } from '@/lib/enums'
 import { can } from '@/lib/permissions'
 import { diff } from '@/lib/diff'
+import { linkCustomer } from './customer-book'
 import { saleMoney } from './watch-service'
 import type { BrokerageAmendInput } from '@/lib/validation'
 import { RATE_SCALE, type RateTable } from '@/lib/currency'
@@ -83,6 +84,21 @@ export async function recordBrokerage(input: BrokerageInput, actor: SessionUser)
 
   if (input.watchId) await assertBrokerable(input.watchId)
 
+  /*
+   * The buyer goes in the book, like any other buyer.
+   *
+   * A brokered deal is still a deal with a person, and this used to take
+   * whatever was typed into "sold to" and keep it as text. So the ledger
+   * showed names that had no customer page behind them, and the same
+   * trade buyer appeared under three spellings with no way to see they
+   * were one account.
+   *
+   * Brokering is trade by definition — we are selling on behalf of one
+   * party to another, and the buyer is in the business.
+   */
+  const customerId = input.customerId
+    ?? await linkCustomer({ fullName: input.soldTo, trade: true }, actor)
+
   await withTransaction(async () => {
   await db.insert(brokerages).values({
     id,
@@ -90,7 +106,7 @@ export async function recordBrokerage(input: BrokerageInput, actor: SessionUser)
     description: input.description,
     soldFor: input.soldFor ?? null,
     soldTo: input.soldTo ?? null,
-    customerId: input.customerId ?? null,
+    customerId: customerId ?? null,
     brokeredOn: input.brokeredOn,
     reference: input.reference ?? null,
     feeAmount: input.feeAmount,

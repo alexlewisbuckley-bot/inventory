@@ -6,6 +6,8 @@ import { customerQuerySchema } from '@/lib/validation'
 import { PageHeader } from '@/components/layout/PageHeader'
 import { CustomerTable } from '@/components/crm/CustomerTable'
 import { CustomerFormPanel } from '@/components/crm/CustomerFormPanel'
+import { UnfiledDeals } from '@/components/crm/UnfiledDeals'
+import { unfiledDeals } from '@/server/services/customer-book'
 import { FilterBar } from '@/components/ui/DataList'
 import { CONTACT_FIELDS, parseFilters, toSearchParams } from '@/lib/filters'
 import { db } from '@/server/db/client'
@@ -42,7 +44,7 @@ export default async function CustomersPage({ searchParams }: {
     f: parseFilters(toSearchParams(searchParams), CONTACT_FIELDS),
   })
 
-  const [result, owners, brandRows, supplierRows] = await Promise.all([
+  const [result, owners, brandRows, supplierRows, unfiled] = await Promise.all([
     // Scoped in SQL. A salesperson sees the clients they own and nothing
     // else, whatever the address bar asks for.
     findCustomers(query, scope === 'own' ? user.id : null),
@@ -50,6 +52,14 @@ export default async function CustomersPage({ searchParams }: {
     db.select({ id: brands.id, name: brands.name }).from(brands).orderBy(asc(brands.name)),
     db.select({ id: suppliers.id, name: suppliers.name }).from(suppliers)
       .where(isNull(suppliers.deletedAt)).orderBy(asc(suppliers.name)),
+    /*
+     * Two counts, not a list.
+     *
+     * The deals that name somebody who has no record. Counted on every
+     * visit because it only goes one way — once they are filed the panel
+     * is gone, and until they are, the book is not actually the book.
+     */
+    can(user.role, 'customer:create') ? unfiledDeals() : Promise.resolve(null),
   ])
 
   return (
@@ -66,6 +76,7 @@ export default async function CustomersPage({ searchParams }: {
         placeholder="Search by name, company, email or phone…"
         options={{ users: owners.map((owner) => ({ value: owner.id, label: owner.name })) }}
       />
+      {unfiled ? <UnfiledDeals sales={unfiled.sales} commissions={unfiled.commissions} /> : null}
       <CustomerTable result={result} canDelete={can(user.role, 'customer:delete')} />
     </>
   )

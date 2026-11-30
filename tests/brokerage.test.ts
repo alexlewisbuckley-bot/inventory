@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { readFileSync } from 'node:fs'
 import { feeInBase } from '@/server/services/brokerage-service'
-import { feeArms } from '@/server/services/sales-ledger'
+import { feeArms, matchesNeedle, type LedgerRow } from '@/server/services/sales-ledger'
 import type { SaleQuery } from '@/server/repositories/sale-repository'
 import { RATE_SCALE } from '@/lib/currency'
 
@@ -132,10 +132,58 @@ describe('recording one', () => {
     ({ f: [{ field: 'channel', operator, values }] } as unknown as SaleQuery)
 
   it('drops out of a view filtered to stock sales', () => {
-    // A stock number or a supplier: a brokered deal has neither, so
-    // showing one in that view answers a different question.
-    expect(feeArms({ q: '116655' } as SaleQuery)).toEqual({ commissions: false, charges: false })
     expect(feeArms({ channel: ['RETAIL'] } as SaleQuery)).toEqual({ commissions: false, charges: false })
+  })
+
+  it('stays in the ledger when something is typed in the search box', () => {
+    /*
+     * This used to be the opposite, and it hid sales.
+     *
+     * The rule was that a text search is a question about stock, because a
+     * fee had no stock number and no watch for the needle to match. Then a
+     * linked commission started carrying its real stock number, model and
+     * brand, and nobody came back to this. Searching a reference returned
+     * the one watch we had owned and silently dropped every brokered deal
+     * on the same model — Alex searched 116503, saw one row, and knew the
+     * business had sold several.
+     *
+     * The needle is answered by `matchesNeedle` against the same fields
+     * the sales query matches, so the arms must stay open for it to reach
+     * them.
+     */
+    expect(feeArms({ q: '116655' } as SaleQuery)).toEqual({ commissions: true, charges: true })
+  })
+
+  it('answers the needle on the fields a fee row actually carries', () => {
+    const row = {
+      invoiceNo: 'INV-900', customerName: 'Buyer A', soldByName: 'Alex',
+      model: 'Rolex 116503', brandName: 'Rolex', stockNo: 4312,
+    } as unknown as LedgerRow
+
+    // The reference is the case that was reported.
+    expect(matchesNeedle(row, '116503')).toBe(true)
+    // Case and padding are not the customer's problem.
+    expect(matchesNeedle(row, '  ROLEX ')).toBe(true)
+    // The stock number is a number in the row and text in the box.
+    expect(matchesNeedle(row, '4312')).toBe(true)
+    expect(matchesNeedle(row, 'INV-900')).toBe(true)
+    expect(matchesNeedle(row, 'Buyer')).toBe(true)
+    // And a needle that matches nothing must not let the row through,
+    // or the search is decoration.
+    expect(matchesNeedle(row, '126710')).toBe(false)
+    // An empty box is not a search.
+    expect(matchesNeedle(row, '   ')).toBe(true)
+  })
+
+  it('does not fall over on a fee row with nothing filled in', () => {
+    // A buy-back charge has no salesperson and no stock number, and a
+    // commission can be recorded with a description and nothing else.
+    const bare = {
+      invoiceNo: '—', customerName: null, soldByName: null,
+      model: 'Interest, month 4', brandName: 'Buy-back', stockNo: 0,
+    } as unknown as LedgerRow
+    expect(matchesNeedle(bare, 'interest')).toBe(true)
+    expect(matchesNeedle(bare, '116503')).toBe(false)
   })
 
   it('drops out for a filter on any field but channel', () => {
