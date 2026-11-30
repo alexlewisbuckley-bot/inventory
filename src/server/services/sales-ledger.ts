@@ -111,10 +111,6 @@ export function soldByClause(query: SaleQuery): string | undefined {
 export function feeArms(query: SaleQuery): FeeArms {
   const neither: FeeArms = { commissions: false, charges: false }
 
-  // A text search is a question about stock: a fee has no stock number and
-  // no supplier for the needle to match.
-  if (query.q) return neither
-
   const clauses = query.f ?? []
   /*
    * Two fields the fee ledgers can answer for themselves.
@@ -150,6 +146,35 @@ export function feeArms(query: SaleQuery): FeeArms {
   }
 
   return { commissions: true, charges: true }
+}
+
+/**
+ * Does this fee row answer the search box?
+ *
+ * The fee ledgers used to be dropped outright whenever anything was typed,
+ * on the grounds that a fee had no stock number and no watch for the
+ * needle to match. That was true when a commission was mapped with its
+ * watch fields blank. It stopped being true when a linked commission
+ * started carrying its real stock number, model and brand — and the rule
+ * that depended on the absence stayed, so searching a reference returned
+ * the one we owned and silently hid every brokered deal on the same model.
+ *
+ * Applied here rather than in SQL because these rows are not in the sales
+ * table; they are already in memory by the time the needle can be asked.
+ * The fields are deliberately the same ones the sales query matches, so
+ * one search behaves the same way whichever ledger a row came from.
+ */
+export function matchesNeedle(row: LedgerRow, q: string): boolean {
+  const needle = q.trim().toLowerCase()
+  const haystack = [
+    row.invoiceNo,
+    row.customerName,
+    row.soldByName,
+    row.model,
+    row.brandName,
+    row.stockNo ? String(row.stockNo) : '',
+  ]
+  return haystack.some((field) => (field ?? '').toLowerCase().includes(needle))
 }
 
 export async function findSalesLedger(query: SaleQuery): Promise<Ledger> {
@@ -286,7 +311,19 @@ export async function findSalesLedger(query: SaleQuery): Promise<Ledger> {
     recordedByName: '',
   }))
 
-  const merged = [...sales.items.map((item) => ({ ...item, kind: 'SALE' as const })), ...commissions, ...buybackRows]
+  /*
+   * The needle, applied to the fee rows the sales query could not see.
+   *
+   * `sales.items` came back already filtered by SQL; these did not. Both
+   * halves of the ledger have to answer the same question or the list is
+   * not a search result, it is a search result plus whatever else was in
+   * the date range.
+   */
+  const needled = query.q
+    ? [...commissions, ...buybackRows].filter((row) => matchesNeedle(row, query.q as string))
+    : [...commissions, ...buybackRows]
+
+  const merged = [...sales.items.map((item) => ({ ...item, kind: 'SALE' as const })), ...needled]
   const direction = query.dir === 'asc' ? 1 : -1
   merged.sort((a, b) => {
     switch (query.sort) {
