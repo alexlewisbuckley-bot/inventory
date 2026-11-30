@@ -9,6 +9,7 @@ import {
   type InvoiceData,
 } from '@/lib/purchase-invoice'
 import { refusalFor, totalOf, type PurchaseInput } from '@/server/services/purchase-service'
+import { idKey } from '@/lib/customer-matching'
 
 /*
  * Every name, address and number in this file is invented.
@@ -365,6 +366,26 @@ describe('a seller who has been here before', () => {
     expect(chooser).toContain('return found')
   })
 
+  it('hands the looking-up to the one book every screen shares', () => {
+    /*
+     * This used to do its own matching, on an identity document and an
+     * email and nothing else. So somebody who had bought a watch from us
+     * by phone, and came back to sell one, opened a second account — the
+     * two halves of their history filed apart because they had arrived at
+     * a different screen.
+     *
+     * The rules now live in `customer-book`, where the sale and commission
+     * screens read them too. What this still owes the shared rule is
+     * everything it knows that the others do not: the company name when we
+     * are buying from a business, which is how the same supplier is one
+     * account across purchases.
+     */
+    expect(finder).toContain('findInBook({')
+    expect(finder).toContain('idNumber: input.idNumber')
+    expect(finder).toContain('phone: input.phone')
+    expect(finder).toMatch(/company: input\.sellerKind === 'COMPANY'/)
+  })
+
   it('matches the Emirates ID before the email, because one is a person', () => {
     /*
      * An ID number is one person by construction. An email is one mailbox,
@@ -372,13 +393,25 @@ describe('a seller who has been here before', () => {
      * address two people share. Where the stronger identifier is present it
      * decides.
      */
-    expect(finder.indexOf('idNumber')).toBeLessThan(finder.indexOf('input.email'))
+    const book = readFileSync(
+      join(process.cwd(), 'src/server/services/customer-book.ts'), 'utf8',
+    )
+    const order = book.slice(book.indexOf('export async function findInBook'))
+    expect(order.indexOf('idKey(details.idNumber)'))
+      .toBeLessThan(order.indexOf('emailKey(details.email)'))
   })
 
   it('compares ID numbers on their digits, however each was typed', () => {
-    // Stored formatted. "784-1990-…" and "7841990…" are the same person.
-    expect(finder).toContain('idDigits(input.idNumber)')
-    expect(finder).toContain('regexp_replace')
+    // Stored formatted. "784-1990-…" and "7841990…" are the same person,
+    // and this is now a fact about the key rather than about a query.
+    expect(idKey('784-1990-1234567-1')).toBe('784199012345671')
+    expect(idKey('784199012345671')).toBe(idKey('784-1990-1234567-1'))
+    const book = readFileSync(
+      join(process.cwd(), 'src/server/services/customer-book.ts'), 'utf8',
+    )
+    // And the comparison reaches the stored side too, which is where it
+    // was punctuated by whoever typed it in.
+    expect(book).toContain('regexp_replace')
   })
 
   it('never empties a field it was not asked about', () => {

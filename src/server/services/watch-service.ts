@@ -15,6 +15,8 @@ import { can } from '@/lib/permissions'
 import { RATE_SCALE, toBase, type RateTable } from '@/lib/currency'
 import { getRateTable } from './fx-service'
 import { logger } from '@/lib/logger'
+import { splitName } from '@/lib/customer-matching'
+import { findInBook, markTrade, type BookDetails } from './customer-book'
 import {
   BASE_CURRENCY, PRODUCT_TYPE_NOUNS, WATCH_STATUS_LABELS,
   type CurrencyCode, type WatchStatus,
@@ -654,36 +656,72 @@ export async function amendSale(input: SaleAmendInput, actor: SessionUser): Prom
 /**
  * The customer this sale belongs to.
  *
- * Three ways in, in order of confidence: an explicit pick from the book; an
- * email that already belongs to somebody, which quietly reuses them rather
- * than creating a second record for the same person; and finally a new record
- * built from what was typed. A sale with no buyer details at all — the cash
- * walk-in — is still allowed and returns null.
+ * The matching is `findInBook`, shared with every other screen that names
+ * somebody, so a buyer who sold us a watch last year is the same account
+ * today rather than a second record with the same phone number.
+ *
+ * What this adds is the creating. The sell screen asks for more than the
+ * book's resolver can: an address, a tier, where the lead came from, the
+ * identity document taken at the till. So a match comes from the shared
+ * rule and a new record is built here, with everything that was asked.
+ *
+ * Three gaps closed, all of which left names in the ledger as plain text:
+ *
+ * - A name typed into the single "customer" box was ignored entirely,
+ *   because this only read the split first/last fields. That box is what
+ *   the quick-sell screen actually offers, so most sales linked to nobody.
+ * - A company with no person named on it returned null and stayed text.
+ *   Every trade buyer in the book arrived this way.
+ * - Reusing an existing account never reconsidered whether they were a
+ *   trade account, so somebody's first trade purchase left them filed as
+ *   retail for good.
+ *
+ * A sale with no buyer details at all — the cash walk-in — is still
+ * allowed and still returns null. Opening an account called "Unnamed
+ * buyer" would put somebody in the book who cannot be contacted.
  */
 async function resolveBuyer(input: SaleCreateInput, actor: SessionUser): Promise<string | null> {
   if (input.customerId) return input.customerId
 
-  const first = input.buyerFirstName?.trim()
-  const last = input.buyerLastName?.trim()
-  if (!first && !last && !input.customerEmail) return null
+  const given = { first: input.buyerFirstName?.trim() ?? '', last: input.buyerLastName?.trim() ?? '' }
+  const typed = splitName(input.customerName)
+  const named = Boolean(given.first || given.last)
+  const first = named ? given.first : typed.firstName
+  const last = named ? given.last : typed.lastName
+  const company = input.customerCompany?.trim() ?? ''
 
-  if (input.customerEmail) {
-    const existing = await db
-      .select({ id: customers.id })
-      .from(customers)
-      .where(and(eq(customers.email, input.customerEmail), isNull(customers.deletedAt)))
-      .limit(1)
-    if (existing[0]) return existing[0].id
+  /*
+   * Trade is a fact about the deal or about the buyer, and either is
+   * enough. A sale put through on the trade channel is a trade sale
+   * whatever the buyer box was left on.
+   */
+  const trade = input.channel === 'TRADE' || input.buyerType === 'TRADE'
+
+  if (!first && !last && !company && !input.customerEmail) return null
+
+  const details: BookDetails = {
+    firstName: first,
+    lastName: last,
+    company: company || null,
+    email: input.customerEmail,
+    phone: input.customerPhone,
+    idNumber: input.buyerIdNumber,
+    country: input.buyerCountry ?? input.customerCountry,
+    trade,
   }
 
-  if (!first && !last) return null
+  const found = await findInBook(details)
+  if (found) {
+    if (trade) await markTrade(found, actor)
+    return found
+  }
 
   const { createCustomer } = await import('./crm-service')
   return createCustomer({
-    // A single name goes in the surname, which is how a dealer would file it.
-    firstName: first || last!,
-    lastName: first ? (last ?? '') || first : last!,
-    company: input.customerCompany ?? null,
+    firstName: first,
+    // A company with nobody named on it is filed under its own name.
+    lastName: last || company,
+    company: company || null,
     email: input.customerEmail ?? null,
     phone: input.customerPhone ?? null,
     altPhone: null,
@@ -694,7 +732,7 @@ async function resolveBuyer(input: SaleCreateInput, actor: SessionUser): Promise
     postcode: input.buyerPostcode ?? null,
     preferredChannel: 'EMAIL',
     tier: input.buyerTier,
-    customerType: input.buyerType,
+    customerType: trade ? 'TRADE' : input.buyerType,
     status: 'ACTIVE',
     // Trade paperwork is not asked for mid-sale; it is filled in on the record
     // when somebody actually needs to raise an invoice against terms.

@@ -19,6 +19,7 @@ import {
 import { newId } from '@/lib/ids'
 import { NotFoundError, ValidationError } from '@/lib/errors'
 import { logger } from '@/lib/logger'
+import { findInBook, markTrade } from './customer-book'
 import type { SessionUser } from '../auth/session'
 
 /**
@@ -223,33 +224,23 @@ async function houseStock(): Promise<{ ownerId: string | null; locationId: strin
  * present it decides, and the weaker one is never consulted.
  */
 async function findSeller(input: PurchaseInput): Promise<string | null> {
-  const digits = input.idNumber ? idDigits(input.idNumber) : ''
-  if (digits.length > 0) {
-    const [byId] = await db.select({ id: customers.id })
-      .from(customers)
-      .where(and(
-        isNull(customers.deletedAt),
-        // Stored formatted; compared on digits, so "784-1990-…" and
-        // "7841990…" are the same person however each was typed.
-        sql`regexp_replace(coalesce(${customers.idNumber}, ''), '\D', '', 'g') = ${digits}`,
-      ))
-      .limit(1)
-    if (byId) return byId.id
-  }
-
-  const email = input.email?.trim().toLowerCase()
-  if (email) {
-    const [byEmail] = await db.select({ id: customers.id })
-      .from(customers)
-      .where(and(
-        isNull(customers.deletedAt),
-        sql`lower(${customers.email}) = ${email}`,
-      ))
-      .limit(1)
-    if (byEmail) return byEmail.id
-  }
-
-  return null
+  /*
+   * The same rule the sale and commission screens use.
+   *
+   * This used to ask only about an identity document and an email, which
+   * meant somebody who had bought a watch from us by phone, and came back
+   * to sell one, opened a second account. The book is one book: a person
+   * is found by whatever we happen to hold on them, not by which screen
+   * they arrived at.
+   */
+  return findInBook({
+    idNumber: input.idNumber,
+    email: input.email,
+    phone: input.phone,
+    company: input.sellerKind === 'COMPANY' ? input.companyName : null,
+    firstName: input.firstName,
+    lastName: input.lastName,
+  })
 }
 
 /**
@@ -333,6 +324,12 @@ async function sellerRecord(input: PurchaseInput, actor: SessionUser): Promise<s
   const found = await findSeller(input)
   if (found) {
     await refreshSeller(found, input, actor)
+    /*
+     * Buying from a business is a trade relationship, so the book says so.
+     * Alex: "if marked as trade the customer should show as trade in the
+     * customer book too."
+     */
+    if (input.sellerKind === 'COMPANY') await markTrade(found, actor)
     return found
   }
 
@@ -346,8 +343,18 @@ async function sellerRecord(input: PurchaseInput, actor: SessionUser): Promise<s
    */
   return createCustomer({
     firstName: input.firstName.trim(),
-    lastName: input.lastName.trim(),
-    company: null,
+    /*
+     * A company we bought from is filed under its own name.
+     *
+     * This wrote the company away entirely — `company: null`, and a
+     * customer type of RETAIL whoever we had bought from. So every
+     * business the firm bought stock from went into the book as a private
+     * individual with whatever name happened to be on the paperwork, and
+     * the next purchase from the same company opened another one.
+     */
+    lastName: input.lastName.trim()
+      || (input.sellerKind === 'COMPANY' ? (input.companyName?.trim() ?? '') : ''),
+    company: input.sellerKind === 'COMPANY' ? (input.companyName?.trim() || null) : null,
     email: input.email?.trim() || null,
     phone: input.phone?.trim() || null,
     altPhone: null,
@@ -358,7 +365,7 @@ async function sellerRecord(input: PurchaseInput, actor: SessionUser): Promise<s
     postcode: null,
     preferredChannel: 'EMAIL',
     tier: 'STANDARD',
-    customerType: 'RETAIL',
+    customerType: input.sellerKind === 'COMPANY' ? 'TRADE' : 'RETAIL',
     status: 'ACTIVE',
     paymentTerms: 'UNKNOWN',
     creditLimitGbp: null,
