@@ -3,10 +3,11 @@
 import Link from 'next/link'
 import { useMemo, useState } from 'react'
 import { useRouter } from 'next/navigation'
-import { Trash2, Users2 } from 'lucide-react'
+import { Combine, Trash2, Users2 } from 'lucide-react'
 import { useListQuery } from '@/hooks/useListQuery'
 import { useSelection } from '@/hooks/useSelection'
 import { deleteCustomersAction } from '@/app/actions/crm'
+import { MergeCustomers } from './MergeCustomers'
 import {
   Avatar, Button, Card, Chip, ConfirmDialog, EmptyState, LinkButton, Pagination, Table,
   TBody, TD, TH, THead, TR, useCurrency, useToast,
@@ -49,6 +50,7 @@ export function CustomerTable({ result, canDelete = false }: {
   const { money } = useCurrency()
   const selection = useSelection(result.total)
   const [confirming, setConfirming] = useState(false)
+  const [merging, setMerging] = useState(false)
   const [busy, setBusy] = useState(false)
 
   const pageIds = useMemo(() => result.items.map((customer) => customer.id), [result.items])
@@ -112,6 +114,23 @@ export function CustomerTable({ result, canDelete = false }: {
           </p>
           <div className="flex items-center gap-2">
             <Button variant="ghost" size="sm" onClick={selection.clear}>Clear</Button>
+            {/*
+              * Merge appears only on exactly two.
+              *
+              * One is nothing to merge with, and three has no obvious
+              * survivor — somebody would be agreeing to two merges while
+              * being shown one. Two at a time, each one looked at.
+              */}
+            {chosen.length === 2 && (
+              <Button
+                variant="secondary"
+                size="sm"
+                icon={<Combine className="h-4 w-4" />}
+                onClick={() => setMerging(true)}
+              >
+                Merge
+              </Button>
+            )}
             <Button
               variant="danger"
               size="sm"
@@ -122,6 +141,18 @@ export function CustomerTable({ result, canDelete = false }: {
             </Button>
           </div>
         </div>
+      )}
+
+      {merging && chosen.length === 2 && (
+        <MergeCustomers
+          ids={[chosen[0], chosen[1]]}
+          onClose={() => setMerging(false)}
+          onMerged={() => {
+            setMerging(false)
+            selection.clear()
+            router.refresh()
+          }}
+        />
       )}
 
       {result.items.length === 0 ? (
