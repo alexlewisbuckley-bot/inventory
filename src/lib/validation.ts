@@ -117,7 +117,7 @@ export const changePasswordSchema = z.object({
 
 // --- Watches ---------------------------------------------------------------
 
-export const watchCreateSchema = z.object({
+const watchCreateBase = z.object({
   /**
    * Defaulted rather than required, so every existing caller — the importer,
    * the sourcing hand-off, an older bookmarked form post — keeps working and
@@ -143,7 +143,21 @@ export const watchCreateSchema = z.object({
   // UNKNOWN on 99% of rows was noise rather than caution. A want keeps
   // UNKNOWN, where it means "no preference" and is a real answer.
   boxPapers: z.enum(BOX_PAPERS).default('FULL_SET'),
-  supplierId: trimmed.min(1, 'Choose a supplier.'),
+  /**
+   * Who the watch was bought from, which is not always a business.
+   *
+   * TRADE wants a supplier; RETAIL wants a person. Defaulted to TRADE so
+   * every caller that predates the choice — the importer, the photo
+   * intake, the scripts — keeps behaving exactly as it did.
+   */
+  sourceKind: z.enum(['TRADE', 'RETAIL']).default('TRADE'),
+  /** Required for a trade purchase; checked below, not here. */
+  supplierId: z.string().trim().optional().or(z.literal('')).transform((v) => v || ''),
+  /** A retail seller already in the book, picked rather than typed. */
+  sellerCustomerId: z.string().trim().optional().or(z.literal('')).transform((v) => v || ''),
+  sellerName: optionalText(120),
+  sellerEmail: z.union([emailSchema, z.literal('')]).optional().transform((v) => (v ? v : null)),
+  sellerPhone: optionalText(40),
   purchaseDate: z.coerce.date({ invalid_type_error: 'Enter a valid purchase date.' })
     .max(new Date(Date.now() + 86_400_000), 'Purchase date cannot be in the future.'),
   /**
@@ -192,7 +206,22 @@ export const watchCreateSchema = z.object({
 })
 export type WatchCreateInput = z.infer<typeof watchCreateSchema>
 
-export const watchUpdateSchema = watchCreateSchema.partial().extend({
+/**
+ * One of the two has to be answered, and which one depends on the choice.
+ *
+ * Done as a refinement rather than two schemas, so the error lands on the
+ * field the person is looking at instead of on the form as a whole.
+ */
+export const watchCreateSchema = watchCreateBase.superRefine((value, ctx) => {
+  if (value.sourceKind === 'TRADE' && !value.supplierId) {
+    ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['supplierId'], message: 'Choose a supplier.' })
+  }
+  if (value.sourceKind === 'RETAIL' && !value.sellerCustomerId && !value.sellerName?.trim()) {
+    ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['sellerName'], message: 'Enter their name.' })
+  }
+})
+
+export const watchUpdateSchema = watchCreateBase.partial().extend({
   id: trimmed.min(1),
   /** Optimistic-concurrency token read when the form was opened. */
   version: z.coerce.number().int().positive(),

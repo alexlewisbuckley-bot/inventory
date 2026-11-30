@@ -20,6 +20,7 @@ import { newId } from '@/lib/ids'
 import { NotFoundError, ValidationError } from '@/lib/errors'
 import { logger } from '@/lib/logger'
 import { findInBook, markTrade } from './customer-book'
+import { privateSellerFor } from './trade-source'
 import type { SessionUser } from '../auth/session'
 
 /**
@@ -539,7 +540,18 @@ export async function recordPurchase(input: PurchaseInput, actor: SessionUser): 
     : (`${seller?.firstName ?? ''} ${seller?.lastName ?? ''}`.trim()
       || `${input.firstName} ${input.lastName}`.trim())
 
-  const supplier = await createOrFindSupplier(sellerName, actor)
+  /*
+   * An individual gets the supplier row tied to their customer record and
+   * marked as what it is; a company gets an ordinary supplier.
+   *
+   * Before this, both went through `createOrFindSupplier` by name — so
+   * every private seller the business bought from appeared in the list of
+   * businesses to buy from, indistinguishable from a real dealer, and a
+   * second row appeared the moment somebody's name was typed differently.
+   */
+  const supplier = input.sellerKind === 'COMPANY'
+    ? await createOrFindSupplier(sellerName, actor)
+    : { id: await privateSellerFor(customerId, actor), name: sellerName }
 
   /*
    * Our sequence is ours only when the document is.

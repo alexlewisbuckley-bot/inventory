@@ -44,14 +44,14 @@ export async function fileUnfiledAction(): Promise<{
  * can be separated again only by somebody who knows which sale came from
  * which — and the person pressing it should see the size of it first.
  */
-export async function mergePreviewAction(keepId: string, loseId: string): Promise<{
+export async function mergePreviewAction(keepId: string, loseIds: string[]): Promise<{
   ok: boolean
   preview?: Awaited<ReturnType<typeof mergePreview>>
   error?: string
 }> {
   await requireCapability('customer:read')
   try {
-    return { ok: true, preview: await mergePreview(keepId, loseId) }
+    return { ok: true, preview: await mergePreview(keepId, loseIds) }
   } catch (error) {
     return { ok: false, error: messageFor(error) }
   }
@@ -64,18 +64,19 @@ export async function mergePreviewAction(keepId: string, loseId: string): Promis
  * records goes away, and whoever may not remove a customer may not remove
  * one by merging it either.
  */
-export async function mergeCustomersAction(keepId: string, loseId: string): Promise<{
+export async function mergeCustomersAction(keepId: string, loseIds: string[]): Promise<{
   ok: boolean
   moved?: number
+  merged?: number
   keepReference?: string
-  loseReference?: string
+  loseReferences?: string[]
   error?: string
 }> {
   const user = await requireCapability('customer:delete')
   rateLimit({ key: `merge-customers:${user.id}`, ...LIMITS.mutation })
 
   try {
-    const result = await mergeCustomers(keepId, loseId, user)
+    const result = await mergeCustomers(keepId, loseIds, user)
     revalidatePath('/customers')
     revalidatePath('/sales')
     return { ok: true, ...result }

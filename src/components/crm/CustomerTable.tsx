@@ -115,13 +115,14 @@ export function CustomerTable({ result, canDelete = false }: {
           <div className="flex items-center gap-2">
             <Button variant="ghost" size="sm" onClick={selection.clear}>Clear</Button>
             {/*
-              * Merge appears only on exactly two.
+              * Two or more. One is nothing to merge with.
               *
-              * One is nothing to merge with, and three has no obvious
-              * survivor — somebody would be agreeing to two merges while
-              * being shown one. Two at a time, each one looked at.
+              * This was "exactly two", which met real data badly: a
+              * company entered twice and the person who works there a
+              * third time is three records of one account, and picking
+              * all three made the button disappear with no explanation.
               */}
-            {chosen.length === 2 && (
+            {chosen.length >= 2 && (
               <Button
                 variant="secondary"
                 size="sm"
@@ -143,9 +144,9 @@ export function CustomerTable({ result, canDelete = false }: {
         </div>
       )}
 
-      {merging && chosen.length === 2 && (
+      {merging && chosen.length >= 2 && (
         <MergeCustomers
-          ids={[chosen[0], chosen[1]]}
+          ids={chosen}
           onClose={() => setMerging(false)}
           onMerged={() => {
             setMerging(false)

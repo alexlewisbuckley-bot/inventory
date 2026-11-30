@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
-import { MOVES, fillable } from '@/server/services/customer-merge'
+import { MOVES, fillable, fillableFrom } from '@/server/services/customer-merge'
 
 const read = (path: string) => readFileSync(join(process.cwd(), path), 'utf8')
 
@@ -107,6 +107,41 @@ describe('what one record fills in on the other', () => {
   })
 })
 
+describe('filling blanks from more than one record', () => {
+  it('takes the first record that offers a value', () => {
+    /*
+     * Three records of one account, each knowing a different thing. The
+     * order is the order they were picked, which is the only ordering the
+     * person has expressed an opinion about.
+     */
+    expect(fillableFrom(
+      { email: null, phone: null },
+      [{ email: 'first@example.com', phone: null }, { email: 'second@example.com', phone: '+971501234567' }],
+    )).toEqual([
+      { field: 'email', value: 'first@example.com' },
+      { field: 'phone', value: '+971501234567' },
+    ])
+  })
+
+  it('does not let the second record overwrite what the first just filled', () => {
+    /*
+     * The bug this function exists to prevent. Applying `fillable` to each
+     * record against the untouched survivor would offer the field twice,
+     * and the last one written would win — so the value used would depend
+     * on the order the patch object happened to be built in.
+     */
+    const fills = fillableFrom(
+      { company: null },
+      [{ company: 'Trend Sourcing' }, { company: 'Trendsourcing Dubai' }],
+    )
+    expect(fills).toEqual([{ field: 'company', value: 'Trend Sourcing' }])
+  })
+
+  it('still never overwrites what the survivor already holds', () => {
+    expect(fillableFrom({ phone: '+971501111111' }, [{ phone: '+971509999999' }])).toEqual([])
+  })
+})
+
 describe('the merge itself', () => {
   const service = read('src/server/services/customer-merge.ts')
 
@@ -125,15 +160,46 @@ describe('the merge itself', () => {
     expect(service).toMatch(/notes: `Merged into \$\{keep\.reference\}/)
   })
 
-  it('refuses to merge somebody with themselves', () => {
-    // Which would move every row onto itself and then delete the record.
-    const guards = service.match(/if \(keepId === loseId\) throw new ConflictError/g) ?? []
-    expect(guards).toHaveLength(2)
+  it('refuses the three ways a merge can be nonsense', () => {
+    /*
+     * The survivor in its own list of casualties, which would move every
+     * row onto itself and then delete the record. An empty list, which is
+     * a merge of one. And the same record twice, which would be merged
+     * away and then looked for.
+     *
+     * Checked on both the preview and the merge, because the preview is
+     * what the screen calls and a refusal that only the writer makes is a
+     * refusal somebody meets at the worst moment.
+     */
+    const same = service.match(/loseIds\.includes\(keepId\)/g) ?? []
+    expect(same).toHaveLength(2)
+    const empty = service.match(/loseIds\.length === 0/g) ?? []
+    expect(empty).toHaveLength(2)
+    expect(service).toContain('new Set(loseIds).size !== loseIds.length')
   })
 
-  it('keeps trade through a merge', () => {
-    // If either record bought on trade terms then the person does, and a
+  it('keeps trade through a merge, from any of the records', () => {
+    // If any record bought on trade terms then the person does, and a
     // merge is not the moment to take their terms away.
-    expect(service).toMatch(/keep\.customerType !== 'TRADE' && lose\.customerType === 'TRADE'/)
+    expect(service).toMatch(
+      /keep\.customerType !== 'TRADE' && loses\.some\(\(lose\) => lose\.customerType === 'TRADE'\)/,
+    )
+  })
+
+  it('moves the colliding table one record at a time', () => {
+    /*
+     * The case that only appears with three. Two of the records folding
+     * in can both like a brand the survivor does not — moving them in one
+     * statement collides them with each other rather than with the
+     * survivor, and the "not exists" check cannot see it coming.
+     */
+    const collide = service.slice(service.indexOf('if (move.collides)'))
+    expect(collide.slice(0, 1400)).toContain('for (const loseId of loseIds)')
+  })
+
+  it('keeps every retired reference, not just the last one', () => {
+    // Somebody holding an invoice that says C-0032 has to be able to find
+    // out where C-0032 went.
+    expect(service).toContain('loses\n      .map((lose) => `Merged in ${lose.reference}')
   })
 })
