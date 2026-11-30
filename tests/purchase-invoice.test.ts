@@ -8,7 +8,7 @@ import {
   MARGIN_SCHEME_LINE, bankLines, describeWatch, invoiceDate, invoiceMoney, paymentLine,
   type InvoiceData,
 } from '@/lib/purchase-invoice'
-import { refusalFor, type PurchaseInput } from '@/server/services/purchase-service'
+import { refusalFor, totalOf, type PurchaseInput } from '@/server/services/purchase-service'
 
 /*
  * Every name, address and number in this file is invented.
@@ -145,9 +145,10 @@ describe('what a purchase will not go through without', () => {
     firstName: 'Jordan',
     lastName: 'Fairweather',
     addressLine1: '22 Example Villas',
-    brand: 'Rolex',
-    model: '126710BLRO',
-    amount: 21_000_000,
+    sellerKind: 'INDIVIDUAL',
+    selfBilled: true,
+    vatScheme: 'MARGIN',
+    watches: [{ brand: 'Rolex', model: '126710BLRO', amount: 21_000_000 }],
     currency: 'AED',
     paymentMethod: 'CASH',
     ...over,
@@ -158,8 +159,34 @@ describe('what a purchase will not go through without', () => {
   })
 
   it('refuses a purchase for nothing', () => {
-    expect(refusalFor(buying({ amount: 0 }))?.fields).toHaveProperty('amount')
-    expect(refusalFor(buying({ amount: -1 }))?.fields).toHaveProperty('amount')
+    const free = [{ brand: 'Rolex', model: '126710BLRO', amount: 0 }]
+    expect(refusalFor(buying({ watches: free }))?.fields).toHaveProperty('watches')
+  })
+
+  it('refuses a purchase of nothing at all', () => {
+    expect(refusalFor(buying({ watches: [] }))?.fields).toHaveProperty('watches')
+  })
+
+  it('checks every line, not just the total', () => {
+    /*
+     * One watch on a three-watch invoice entered as nothing would pass a
+     * check on the total and then carry a cost of zero into every margin
+     * it ever appears in — a watch that looks like pure profit forever.
+     */
+    const mixed = [
+      { brand: 'Rolex', model: '126710BLRO', amount: 21_000_000 },
+      { brand: 'Rolex', model: '126610LV', amount: 0 },
+    ]
+    expect(refusalFor(buying({ watches: mixed }))?.fields).toHaveProperty('watches')
+  })
+
+  it('takes several watches, each with its own price', () => {
+    const two = [
+      { brand: 'Rolex', model: '126710BLRO', amount: 21_000_000 },
+      { brand: 'Rolex', model: '126610LV', amount: 9_500_000 },
+    ]
+    expect(refusalFor(buying({ watches: two }))).toBeNull()
+    expect(totalOf(two)).toBe(30_500_000)
   })
 
   it('refuses an invoice with nobody to make it out to', () => {
@@ -218,13 +245,52 @@ describe('what a purchase will not go through without', () => {
     // "draft" would be issued, then the next purchase would be offered 81
     // again and collide with one already sent.
     expect(refusalFor(buying({ invoiceNo: 'draft' }))?.fields).toHaveProperty('invoiceNo')
+    // And not when the number is not ours to issue.
+    expect(refusalFor(buying({
+      invoiceNo: 'draft', selfBilled: false, supplierInvoiceNo: 'INV-1',
+    }))).toBeNull()
     expect(refusalFor(buying({ invoiceNo: 'OSW-84' }))).toBeNull()
     // Blank is not a bad number; it is a request for the next one.
     expect(refusalFor(buying({ invoiceNo: '' }))).toBeNull()
   })
 
   it('refuses a watch with no reference, because the invoice describes one', () => {
-    expect(refusalFor(buying({ model: '   ' }))?.fields).toHaveProperty('model')
+    const nameless = [{ brand: 'Rolex', model: '   ', amount: 21_000_000 }]
+    expect(refusalFor(buying({ watches: nameless }))?.fields).toHaveProperty('watches')
+  })
+
+  it('makes a company purchase out to the company', () => {
+    /*
+     * A company has a trading name rather than a first and last one, so
+     * demanding a surname would be asking for something that does not
+     * exist on the document.
+     */
+    const anonymous = buying({ sellerKind: 'COMPANY', firstName: '', lastName: '' })
+    expect(refusalFor(anonymous)?.fields).toHaveProperty('companyName')
+    expect(refusalFor({ ...anonymous, companyName: 'Gulf Watch Trading LLC' })).toBeNull()
+  })
+
+  it('asks for their number when the invoice is theirs', () => {
+    /*
+     * A company that invoiced us has already issued the document for this
+     * transaction. Ours is not written, so ours is not numbered — and
+     * theirs is what ties the purchase to the paperwork.
+     */
+    const theirs = buying({ sellerKind: 'COMPANY', companyName: 'Gulf Watch Trading LLC', selfBilled: false })
+    expect(refusalFor(theirs)?.fields).toHaveProperty('supplierInvoiceNo')
+    expect(refusalFor({ ...theirs, supplierInvoiceNo: 'INV-5512' })).toBeNull()
+  })
+
+  it('does not demand an address for a purchase it is not documenting', () => {
+    // A company invoicing us has put its own address on its own invoice.
+    const theirs = buying({
+      sellerKind: 'COMPANY',
+      companyName: 'Gulf Watch Trading LLC',
+      selfBilled: false,
+      supplierInvoiceNo: 'INV-5512',
+      addressLine1: '',
+    })
+    expect(refusalFor(theirs)).toBeNull()
   })
 })
 
@@ -363,7 +429,7 @@ describe('striking a purchase off', () => {
   })
 
   it('refuses once the watch has been sold', () => {
-    expect(remover).toContain("row.status === 'SOLD'")
+    expect(remover).toContain("line.status === 'SOLD'")
     expect(remover).toContain('.from(sales)')
     expect(remover).toContain('Void the sale first')
   })

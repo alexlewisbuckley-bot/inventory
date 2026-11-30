@@ -17,7 +17,7 @@ import {
   BUYBACK_CHARGE_KINDS, BUYBACK_STATUSES,
   REGISTER_CHECK_STATUSES, ROLES, SALE_CHANNELS, SAVED_VIEW_OBJECTS,
   STOCK_CHECK_LINE_STATUSES, STOCK_CHECK_STATUSES, TASK_KINDS, TASK_STATUSES, THEMES,
-  PAYMENT_METHODS, VAT_CHECK_STATUSES, VAT_SCHEMES, WATCH_STATUSES,
+  PAYMENT_METHODS, SELLER_KINDS, VAT_CHECK_STATUSES, VAT_SCHEMES, WATCH_STATUSES,
   PRIZE_KINDS, PRIZE_RULES,
   WALLET_CHAINS, TRANSFER_DIRECTIONS, LINK_BASES,
 } from '@/lib/enums'
@@ -2906,8 +2906,30 @@ export const watchPurchases = pgTable(
      * the book means it — the reasoning a defaulted buy-back already uses.
      */
     supplierId: text('supplier_id').notNull().references((): AnyPgColumn => suppliers.id),
-    watchId: text('watch_id').notNull().references((): AnyPgColumn => watches.id),
-    /** What was paid, as agreed and in base minor units. */
+    /**
+     * Whether the seller is a person or a business.
+     *
+     * A company has a trade licence rather than an Emirates ID, usually
+     * invoices us rather than being self-billed, and may charge VAT that
+     * is recoverable — which the margin-scheme wording on the face of a
+     * self-billed invoice would flatly contradict.
+     */
+    sellerKind: text('seller_kind', { enum: SELLER_KINDS }).notNull().default('INDIVIDUAL'),
+    companyName: text('company_name'),
+    tradeLicence: text('trade_licence'),
+    /** Their TRN, where they are registered for VAT. */
+    taxNumber: text('tax_number'),
+    /**
+     * Whether WE wrote the invoice.
+     *
+     * A private seller has nothing to invoice us on, so we self-bill. A
+     * company usually sends its own, and issuing a second document for
+     * one transaction is how a purchase ends up counted twice.
+     */
+    selfBilled: boolean('self_billed').notNull().default(true),
+    /** Their number, when the document is theirs rather than ours. */
+    supplierInvoiceNo: text('supplier_invoice_no'),
+    /** The TOTAL, as agreed and in base minor units. Lines carry the parts. */
     amount: integer('amount').notNull(),
     currency: text('currency', { enum: CURRENCIES }).notNull().default('AED'),
     fxRate: integer('fx_rate'),
@@ -2939,13 +2961,41 @@ export const watchPurchases = pgTable(
   },
   (t) => ({
     invoiceNoIdx: uniqueIndex('watch_purchases_invoice_no_idx').on(t.invoiceNo),
-    watchIdx: uniqueIndex('watch_purchases_watch_idx').on(t.watchId),
     customerIdx: index('watch_purchases_customer_idx').on(t.customerId),
     dateIdx: index('watch_purchases_date_idx').on(t.invoiceDate),
   }),
 )
 
+/**
+ * The watches on one purchase.
+ *
+ * Alex: "if we're buying multiple watches not just 1", and "a price per
+ * watch". Two watches on one invoice are rarely worth the same, and a
+ * total divided evenly is an invented figure that then follows each of
+ * them through every margin the business reports.
+ */
+export const watchPurchaseLines = pgTable(
+  'watch_purchase_lines',
+  {
+    id: text('id').primaryKey(),
+    purchaseId: text('purchase_id').notNull()
+      .references((): AnyPgColumn => watchPurchases.id, { onDelete: 'cascade' }),
+    watchId: text('watch_id').notNull().references((): AnyPgColumn => watches.id),
+    amount: integer('amount').notNull(),
+    amountBase: integer('amount_base').notNull(),
+    /** The order they are listed, so a reissued invoice reads the same. */
+    sortOrder: integer('sort_order').notNull().default(0),
+    createdAt: createdAt(),
+  },
+  (t) => ({
+    // A watch is bought once.
+    watchIdx: uniqueIndex('watch_purchase_lines_watch_idx').on(t.watchId),
+    purchaseIdx: index('watch_purchase_lines_purchase_idx').on(t.purchaseId, t.sortOrder),
+  }),
+)
+
 export type WatchPurchase = typeof watchPurchases.$inferSelect
 export type NewWatchPurchase = typeof watchPurchases.$inferInsert
+export type WatchPurchaseLine = typeof watchPurchaseLines.$inferSelect
 
 export type CustomerAlias = typeof customerAliases.$inferSelect

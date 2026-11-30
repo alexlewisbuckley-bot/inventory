@@ -166,6 +166,23 @@ export const PAYMENT_METHOD_LABELS: Record<PaymentMethod, string> = {
   USDT: 'USDT',
 }
 
+/**
+ * Who the watch is being bought from.
+ *
+ * Alex: "consider if we're buying from a company not an individual."
+ * They are different transactions, not different spellings of one: a
+ * person has an Emirates ID and nothing to invoice us on, while a
+ * company has a trade licence, usually sends its own invoice, and may
+ * charge VAT that is recoverable.
+ */
+export const SELLER_KINDS = ['INDIVIDUAL', 'COMPANY'] as const
+export type SellerKind = (typeof SELLER_KINDS)[number]
+
+export const SELLER_KIND_LABELS: Record<SellerKind, string> = {
+  INDIVIDUAL: 'A person',
+  COMPANY: 'A company',
+}
+
 /** The one method that needs somewhere to send the money. */
 export function needsBankDetails(method: PaymentMethod): boolean {
   return method === 'BANK_TRANSFER'

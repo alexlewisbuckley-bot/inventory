@@ -39,6 +39,21 @@ export async function GET(_request: NextRequest, { params }: { params: { id: str
     const purchase = await purchaseForInvoice(params.id)
 
     /*
+     * No document where we did not write one.
+     *
+     * A company that invoiced us has already issued the invoice for this
+     * transaction. Producing a second one on our letterhead would be two
+     * documents for one purchase, which is how a purchase ends up counted
+     * twice — so this refuses rather than inventing one.
+     */
+    if (!purchase.selfBilled) {
+      return new Response(
+        'This purchase was invoiced by the seller, so there is no self-billing invoice to produce.',
+        { status: 409 },
+      )
+    }
+
+    /*
      * The most recent identity document on the seller's record.
      *
      * Most recent rather than the one current when the watch was bought:
@@ -66,12 +81,21 @@ export async function GET(_request: NextRequest, { params }: { params: { id: str
       {
         invoiceNo: purchase.invoiceNo,
         invoiceDate: purchase.invoiceDate,
-        sellerName: `${purchase.firstName ?? ''} ${purchase.lastName ?? ''}`.trim(),
+        // A company is addressed by its trading name, a person by theirs.
+        sellerName: purchase.sellerKind === 'COMPANY'
+          ? (purchase.companyName?.trim() || `${purchase.firstName ?? ''} ${purchase.lastName ?? ''}`.trim())
+          : `${purchase.firstName ?? ''} ${purchase.lastName ?? ''}`.trim(),
         addressLines: address,
-        brand: purchase.brandName ?? '',
-        model: purchase.model,
-        serial: purchase.serial,
+        tradeLicence: purchase.tradeLicence,
+        taxNumber: purchase.taxNumber,
+        lines: purchase.lines.map((line) => ({
+          brand: line.brandName,
+          model: line.model,
+          serial: line.serial,
+          amount: line.amount,
+        })),
         amount: purchase.amount,
+        vatScheme: purchase.vatScheme,
         currency: purchase.currency,
         paymentMethod: purchase.paymentMethod as PaymentMethod,
         bankAccountName: purchase.bankAccountName,

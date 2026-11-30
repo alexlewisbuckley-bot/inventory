@@ -55,7 +55,9 @@ export default async function PurchasesPage() {
                     {purchase.sellerName}
                   </span>
                   <span className="text-caption text-content-secondary">
-                    Stock {purchase.stockNo} · {purchase.model}
+                    {purchase.watches === 1
+                      ? `Stock ${purchase.stockNos[0]}`
+                      : `${purchase.watches} watches · stock ${purchase.stockNos.join(', ')}`}
                   </span>
                   <span className="text-caption text-content-secondary">
                     {PAYMENT_METHOD_LABELS[purchase.paymentMethod]}
