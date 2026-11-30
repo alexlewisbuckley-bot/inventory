@@ -6,7 +6,7 @@ import {
 } from '@/server/services/purchase-service'
 import { ValidationError } from '@/lib/errors'
 import { logger } from '@/lib/logger'
-import type { CurrencyCode, PaymentMethod } from '@/lib/enums'
+import type { CurrencyCode, IdDocumentKind, PaymentMethod } from '@/lib/enums'
 
 /**
  * Recording a watch bought from the person who owned it.
@@ -63,6 +63,10 @@ export async function recordPurchaseAction(form: FormData): Promise<PurchaseForm
     addressLine2: text(form, 'addressLine2') || null,
     city: text(form, 'city') || null,
     country: text(form, 'country') || null,
+    idKind: (text(form, 'idKind') || null) as IdDocumentKind | null,
+    idNumber: text(form, 'idNumber') || null,
+    idExpiresOn: text(form, 'idExpiresOn') || null,
+    idIssuer: text(form, 'idIssuer') || null,
     brand: text(form, 'brand') || 'Unknown',
     model: text(form, 'model'),
     serial: text(form, 'serial') || null,

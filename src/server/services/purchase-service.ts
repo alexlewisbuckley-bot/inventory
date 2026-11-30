@@ -10,7 +10,10 @@ import { inBase } from './buyback-service'
 import { getRateTable } from './fx-service'
 import { nextStockNo } from '../repositories/watch-repository'
 import { nextInvoiceNo, numericPart } from '@/lib/purchase-numbering'
-import { needsBankDetails, type CurrencyCode, type PaymentMethod } from '@/lib/enums'
+import { emiratesIdProblem, formatEmiratesId } from '@/lib/emirates-id'
+import {
+  needsBankDetails, type CurrencyCode, type IdDocumentKind, type PaymentMethod,
+} from '@/lib/enums'
 import { newId } from '@/lib/ids'
 import { NotFoundError, ValidationError } from '@/lib/errors'
 import { logger } from '@/lib/logger'
@@ -63,6 +66,19 @@ export interface PurchaseInput {
   addressLine2?: string | null
   city?: string | null
   country?: string | null
+
+  /*
+   * Identification, which for a UAE resident is the Emirates ID.
+   *
+   * Carried on the purchase input and written to the customer, because
+   * the moment somebody hands a watch over is the moment the evidence is
+   * in front of you. Asking for it later means asking somebody to find a
+   * person who has already left.
+   */
+  idKind?: IdDocumentKind | null
+  idNumber?: string | null
+  idExpiresOn?: string | null
+  idIssuer?: string | null
 
   /** The watch, in the words the invoice will print. */
   brand: string
@@ -176,6 +192,17 @@ async function sellerRecord(input: PurchaseInput, actor: SessionUser): Promise<s
     vatNo: null,
     registrationNo: null,
     supplierId: null,
+    /*
+     * `createCustomer` stamps `idCheckedAt` and `idCheckedById` whenever a
+     * number is given, so handing it over here is also what records that
+     * somebody looked at the document rather than taking a name on trust.
+     */
+    idKind: input.idKind ?? null,
+    idNumber: input.idNumber?.trim()
+      ? (input.idKind === 'EMIRATES_ID' ? formatEmiratesId(input.idNumber) : input.idNumber.trim())
+      : null,
+    idExpiresOn: input.idExpiresOn || null,
+    idIssuer: input.idIssuer?.trim() || null,
     // They came in off the street with a watch to sell. The system's own
     // word for that is the honest one.
     leadSource: 'WALK_IN',
@@ -239,6 +266,22 @@ export function refusalFor(input: PurchaseInput): { message: string; fields: Rec
       }
     }
   }
+  /*
+   * A mistyped Emirates ID is worse than a blank one.
+   *
+   * Blank says "we did not record it". Fifteen wrong digits say "we
+   * checked", and the record cannot be matched to a person afterwards —
+   * which is precisely what it was kept for. Only checked when the
+   * document is actually an Emirates ID; a passport number has its own
+   * shape and none of this applies to it.
+   */
+  if (input.idKind === 'EMIRATES_ID' && input.idNumber?.trim()) {
+    const problem = emiratesIdProblem(input.idNumber)
+    if (problem) {
+      return { message: problem, fields: { idNumber: problem } }
+    }
+  }
+
   if (input.invoiceNo?.trim() && numericPart(input.invoiceNo) === null) {
     return {
       message: 'An invoice number needs a number in it, so the next one can follow it.',

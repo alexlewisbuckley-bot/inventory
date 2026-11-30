@@ -863,11 +863,22 @@ export const REGISTER_CHECK_STATUS_LABELS: Record<RegisterCheckStatus, string> =
  * photocopied two years ago proves only what was true two years ago.
  */
 export const ID_DOCUMENT_KINDS = [
+  /*
+   * First, and the default, because it is what nearly everybody hands over.
+   *
+   * Alex: "most customers will be UAE residents and Emirates ID will be the
+   * main information." It filed as a residence permit before — true, and
+   * useless: a list that makes the commonest answer the fourth one down is
+   * a list that gets mis-picked, and identification filed under the wrong
+   * kind is harder to find later rather than easier.
+   */
+  'EMIRATES_ID',
   'PASSPORT', 'DRIVING_LICENCE', 'NATIONAL_ID', 'RESIDENCE_PERMIT', 'OTHER',
 ] as const
 export type IdDocumentKind = (typeof ID_DOCUMENT_KINDS)[number]
 
 export const ID_DOCUMENT_KIND_LABELS: Record<IdDocumentKind, string> = {
+  EMIRATES_ID: 'Emirates ID',
   PASSPORT: 'Passport',
   DRIVING_LICENCE: 'Driving licence',
   NATIONAL_ID: 'National identity card',
