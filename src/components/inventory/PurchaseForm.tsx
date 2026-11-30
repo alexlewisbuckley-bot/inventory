@@ -7,6 +7,9 @@ import {
 } from '@/components/ui'
 import { MoneyField } from '@/components/ui/MoneyField'
 import { IdDocumentUpload, uploadIdDocument } from '@/components/crm/IdDocumentUpload'
+import { PurchaseIntake, type HeldFile } from './PurchaseIntake'
+import type { SellerReading } from '@/lib/purchase-reading'
+import type { WatchReading } from '@/server/services/watch-ai'
 import { recordPurchaseAction, suggestInvoiceNoAction } from '@/app/actions/purchases'
 import {
   EMIRATES, HOME_COUNTRY, HOME_EMIRATE, emiratesIdProblem, formatEmiratesId, isValidEmiratesId,
@@ -61,6 +64,62 @@ export function PurchaseForm({ brands }: PurchaseFormProps) {
   const [idKind, setIdKind] = useState<IdDocumentKind>('EMIRATES_ID')
   const [idNumber, setIdNumber] = useState('')
 
+  /*
+   * The fields the documents can answer, held here so a reading can fill
+   * them. Uncontrolled would have been less code and would also have made
+   * "fill this in from the photograph" impossible, which is the feature.
+   */
+  const [read, setRead] = useState<Record<string, string>>({})
+  const [photos, setPhotos] = useState<HeldFile[]>([])
+  const set = (field: string, value: string) =>
+    setRead((current) => ({ ...current, [field]: value }))
+
+  /*
+   * What the photographs filled in, so the form can say so.
+   *
+   * A field the machine wrote and a field somebody typed look identical
+   * once they are both text in a box, and they are not the same thing:
+   * one has been checked by a person and one is waiting to be.
+   */
+  const [fromPhoto, setFromPhoto] = useState<Set<string>>(new Set())
+
+  /*
+   * Say which boxes the photographs filled in.
+   *
+   * A field the machine wrote and a field somebody typed look identical
+   * once both are text in a box, and they are not the same thing: one has
+   * been checked by a person and one is waiting to be. The note sits under
+   * the field, where somebody comparing it against the document in their
+   * hand is already looking.
+   */
+  const photoHint = (field: string, otherwise?: string) =>
+    (fromPhoto.has(field) ? 'Read from the photograph' : otherwise)
+
+  function absorb(watch: WatchReading & { brandId: string | null }, seller: SellerReading) {
+    const filled = new Set<string>()
+    const fill = (field: string, value: string | number | null) => {
+      if (value === null || value === '') return
+      set(field, String(value))
+      filled.add(field)
+    }
+
+    fill('firstName', seller.firstName)
+    fill('lastName', seller.lastName)
+    fill('idIssuer', seller.nationality)
+    fill('idExpiresOn', seller.expiresOn)
+    fill('model', watch.model)
+    fill('serial', watch.serial)
+    fill('year', watch.year)
+
+    if (seller.documentKind) { setIdKind(seller.documentKind); filled.add('idKind') }
+    if (seller.idNumber) { setIdNumber(seller.idNumber); filled.add('idNumber') }
+    // Only a brand the book already keeps. A maker it has never held is
+    // left for the person to add deliberately, as the stock intake does.
+    if (watch.brandId && watch.brand) { setBrand(watch.brand); filled.add('brand') }
+
+    setFromPhoto(filled)
+  }
+
   const emiratesId = idKind === 'EMIRATES_ID'
 
   /*
@@ -96,8 +155,35 @@ export function PurchaseForm({ brands }: PurchaseFormProps) {
         return
       }
 
-      if (idFile && state.customerId) {
-        const sent = await uploadIdDocument(idFile, state.customerId, idKind)
+      /*
+        The photographs follow the watch, now that there is one.
+        
+        After the purchase rather than before, because a photograph
+        attached to a watch that does not exist has nowhere to go — and a
+        failure here must not undo a purchase that happened.
+       */
+      const forTheWatch = photos.filter((photo) => photo.kind !== 'DOCUMENT')
+      if (forTheWatch.length > 0 && state.watchId) {
+        for (const photo of forTheWatch) {
+          const body = new FormData()
+          body.set('file', photo.file)
+          body.set('watchId', state.watchId)
+          body.set('kind', photo.kind)
+          await fetch('/api/images/upload', { method: 'POST', body }).catch(() => null)
+        }
+      }
+
+      /*
+        And the identity document follows the seller.
+
+        Whichever came first: one dropped on the zone above and tagged
+        DOCUMENT, or one attached by hand below. The dropped one wins,
+        because it is the one the reading was taken from.
+       */
+      const dropped = photos.find((photo) => photo.kind === 'DOCUMENT')
+      const identity = dropped?.file ?? idFile
+      if (identity && state.customerId) {
+        const sent = await uploadIdDocument(identity, state.customerId, idKind)
         if (!sent.ok) {
           toast.error(
             'The purchase is saved, but the ID did not upload',
@@ -119,6 +205,21 @@ export function PurchaseForm({ brands }: PurchaseFormProps) {
 
   return (
     <form action={submit} className="flex flex-col gap-8 pb-28 lg:pb-8">
+      {/*
+        Everything on the counter, first.
+
+        Alex: "lead with drag and drop for ID & Watch & Card images that
+        identify everything that is needed." The three documents between
+        them carry the seller, their ID number, the reference and the
+        serial — and the serial and the ID number are the two fields
+        nobody can check afterwards, which is exactly why transcribing
+        them by eye is the wrong way round.
+
+        It fills the form and stops. Nothing below is locked, and every
+        box it wrote says so underneath.
+      */}
+      <PurchaseIntake onRead={absorb} onFiles={setPhotos} />
+
       {/*
         The document, first.
 
@@ -187,8 +288,14 @@ export function PurchaseForm({ brands }: PurchaseFormProps) {
             for these.
           */}
           <div className="grid grid-cols-2 gap-4 sm:col-span-2">
-            <TextField name="idExpiresOn" label="Expires" type="date" />
-            <TextField name="idIssuer" label="Nationality" placeholder="United Kingdom" />
+            <TextField name="idExpiresOn"
+            value={read.idExpiresOn ?? ''}
+            onChange={(event) => set('idExpiresOn', event.target.value)}
+            hint={photoHint('idExpiresOn')} label="Expires" type="date" />
+            <TextField name="idIssuer"
+            value={read.idIssuer ?? ''}
+            onChange={(event) => set('idIssuer', event.target.value)}
+            hint={photoHint('idIssuer')} label="Nationality" placeholder="United Kingdom" />
           </div>
         </div>
 
@@ -208,8 +315,14 @@ export function PurchaseForm({ brands }: PurchaseFormProps) {
 
       <Section title="Who you are buying from" hint="The invoice is made out to them.">
         <div className="grid gap-4 sm:grid-cols-2">
-          <TextField name="firstName" label="First name" required error={fields.firstName} />
-          <TextField name="lastName" label="Surname" required error={fields.lastName} />
+          <TextField name="firstName"
+            value={read.firstName ?? ''}
+            onChange={(event) => set('firstName', event.target.value)}
+            hint={photoHint('firstName')} label="First name" required error={fields.firstName} />
+          <TextField name="lastName"
+            value={read.lastName ?? ''}
+            onChange={(event) => set('lastName', event.target.value)}
+            hint={photoHint('lastName')} label="Surname" required error={fields.lastName} />
           <TextField name="phone" label="Phone" inputMode="tel" placeholder="+971" />
           <TextField name="email" label="Email" type="email" />
           <TextField
@@ -244,13 +357,21 @@ export function PurchaseForm({ brands }: PurchaseFormProps) {
             options={brands.map((row) => ({ value: row.name, label: row.name }))}
             placeholder="Choose a brand"
           />
-          <TextField name="model" label="Reference" required error={fields.model} placeholder="126710BLRO" />
+          <TextField name="model"
+            value={read.model ?? ''}
+            onChange={(event) => set('model', event.target.value)}
+            hint={photoHint('model')} label="Reference" required error={fields.model} placeholder="126710BLRO" />
           <TextField
             name="serial"
+            value={read.serial ?? ''}
+            onChange={(event) => set('serial', event.target.value)}
+            hint={photoHint('serial', 'What makes the invoice about this watch rather than this model.')}
             label="Serial number"
-            hint="What makes the invoice about this watch rather than this model."
           />
-          <TextField name="year" label="Year" inputMode="numeric" />
+          <TextField name="year"
+            value={read.year ?? ''}
+            onChange={(event) => set('year', event.target.value)}
+            hint={photoHint('year')} label="Year" inputMode="numeric" />
         </div>
       </Section>
 

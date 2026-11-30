@@ -21,6 +21,10 @@ import { businessToday, startOfMonthUtc } from '@/lib/dates'
 /** The features that spend. Named rather than free text so a report can group. */
 export const AI_FEATURES = [
   'invoice', 'gap', 'watch-photo', 'xero-screenshot', 'wallet-reconcile',
+  // Held apart from 'watch-photo' although it reads the same watch: this
+  // one also reads an identity document, and the spend report should be
+  // able to show what reading people's ID actually costs.
+  'purchase-intake',
 ] as const
 export type AiFeature = (typeof AI_FEATURES)[number]
 
@@ -30,6 +34,7 @@ export const AI_FEATURE_LABELS: Record<AiFeature, string> = {
   'watch-photo': 'Reading watch photographs',
   'xero-screenshot': 'Reading Xero screenshots',
   'wallet-reconcile': 'Placing USDT payments',
+  'purchase-intake': 'Reading a purchase from photographs',
 }
 
 /**
