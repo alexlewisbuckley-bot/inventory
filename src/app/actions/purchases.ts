@@ -2,8 +2,9 @@
 import { requireCapability } from '@/server/auth/session'
 import { rateLimit, LIMITS } from '@/server/auth/rate-limit'
 import {
-  listPurchases, recordPurchase, suggestInvoiceNo, type PurchaseInput,
+  deletePurchase, listPurchases, recordPurchase, suggestInvoiceNo, type PurchaseInput,
 } from '@/server/services/purchase-service'
+import { revalidatePath } from 'next/cache'
 import { ValidationError } from '@/lib/errors'
 import { logger } from '@/lib/logger'
 import type { CurrencyCode, IdDocumentKind, PaymentMethod } from '@/lib/enums'
@@ -110,4 +111,25 @@ export async function suggestInvoiceNoAction(): Promise<string> {
 export async function listPurchasesAction() {
   await requireCapability('watch:read')
   return listPurchases()
+}
+
+/**
+ * Striking a purchase off, which only the owner may do.
+ *
+ * `purchase:delete` rather than `watch:delete`: a manager tidying a
+ * duplicate off the stock list is doing something different from unmaking
+ * a document a member of the public is holding a copy of.
+ */
+export async function deletePurchaseAction(id: string): Promise<{ ok: boolean; message?: string }> {
+  const actor = await requireCapability('purchase:delete')
+  rateLimit({ key: `mutate:${actor.id}`, ...LIMITS.mutation })
+  try {
+    await deletePurchase(id, actor)
+    revalidatePath('/purchases')
+    return { ok: true, message: 'The purchase and its watch have been removed.' }
+  } catch (error) {
+    if (error instanceof ValidationError) return { ok: false, message: error.message }
+    logger.error('purchase delete failed', { error: (error as Error).message, actorId: actor.id })
+    return { ok: false, message: 'That could not be removed. Nothing has been changed.' }
+  }
 }

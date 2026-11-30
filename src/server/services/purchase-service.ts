@@ -1,7 +1,7 @@
-import { and, desc, eq, isNull } from 'drizzle-orm'
+import { and, desc, eq, isNull, sql } from 'drizzle-orm'
 import { db, withTransaction } from '../db/client'
 import {
-  brands, customers, locations, owners, suppliers, watchPurchases, watches,
+  brands, customers, locations, owners, sales, suppliers, watchPurchases, watches,
 } from '../db/schema'
 import { recordAudit } from './audit'
 import { createCustomer } from './crm-service'
@@ -10,7 +10,7 @@ import { inBase } from './buyback-service'
 import { getRateTable } from './fx-service'
 import { nextStockNo } from '../repositories/watch-repository'
 import { nextInvoiceNo, numericPart } from '@/lib/purchase-numbering'
-import { emiratesIdProblem, formatEmiratesId } from '@/lib/emirates-id'
+import { emiratesIdProblem, formatEmiratesId, idDigits } from '@/lib/emirates-id'
 import {
   needsBankDetails, type CurrencyCode, type IdDocumentKind, type PaymentMethod,
 } from '@/lib/enums'
@@ -152,7 +152,125 @@ async function houseStock(): Promise<{ ownerId: string | null; locationId: strin
   return { ownerId: ours?.id ?? owner?.id ?? null, locationId: house.id }
 }
 
-/** The seller, found or written down. */
+/**
+ * The seller, found or written down.
+ *
+ * Alex: "it should log against the same customer / update any details or
+ * create a new profile if they dont exist already."
+ *
+ * The first version went straight to `createCustomer`, which refuses a
+ * duplicate email — right for somebody typing a new contact into the CRM
+ * and wrong here. A dealer buys a second watch from the same person and
+ * is told their own customer already exists, with no way forward but to
+ * invent an email. The refusal was protecting against exactly the thing
+ * this feature is for.
+ *
+ * So: look for them, and only write a new record when there is genuinely
+ * nobody there.
+ *
+ * Matched on the Emirates ID first and the email second, and the order
+ * matters. An ID number is one person by construction; an email is one
+ * mailbox, which is usually one person and is sometimes a household or a
+ * company address two people share. Where the stronger identifier is
+ * present it decides, and the weaker one is never consulted.
+ */
+async function findSeller(input: PurchaseInput): Promise<string | null> {
+  const digits = input.idNumber ? idDigits(input.idNumber) : ''
+  if (digits.length > 0) {
+    const [byId] = await db.select({ id: customers.id })
+      .from(customers)
+      .where(and(
+        isNull(customers.deletedAt),
+        // Stored formatted; compared on digits, so "784-1990-…" and
+        // "7841990…" are the same person however each was typed.
+        sql`regexp_replace(coalesce(${customers.idNumber}, ''), '\D', '', 'g') = ${digits}`,
+      ))
+      .limit(1)
+    if (byId) return byId.id
+  }
+
+  const email = input.email?.trim().toLowerCase()
+  if (email) {
+    const [byEmail] = await db.select({ id: customers.id })
+      .from(customers)
+      .where(and(
+        isNull(customers.deletedAt),
+        sql`lower(${customers.email}) = ${email}`,
+      ))
+      .limit(1)
+    if (byEmail) return byEmail.id
+  }
+
+  return null
+}
+
+/**
+ * Bring a returning seller's record up to date, without emptying it.
+ *
+ * Only what was actually given, and only where it differs. A purchase
+ * form that does not ask for somebody's birthday must not erase their
+ * birthday, and the obvious implementation — write the whole input over
+ * the record — does exactly that for every field it has no box for.
+ *
+ * So a blank is never written. It means "not asked", not "no longer
+ * true", and the one place this system can be sure of the difference is
+ * here, where it knows which boxes exist.
+ */
+async function refreshSeller(id: string, input: PurchaseInput, actor: SessionUser): Promise<void> {
+  const [existing] = await db.select().from(customers).where(eq(customers.id, id)).limit(1)
+  if (!existing) return
+
+  const patch: Record<string, string | null> = {}
+  const offer = (field: string, value: string | null | undefined, current: string | null) => {
+    const given = value?.trim()
+    if (!given || given === (current ?? '')) return
+    patch[field] = given
+  }
+
+  offer('firstName', input.firstName, existing.firstName)
+  offer('lastName', input.lastName, existing.lastName)
+  offer('email', input.email, existing.email)
+  offer('phone', input.phone, existing.phone)
+  offer('addressLine1', input.addressLine1, existing.addressLine1)
+  offer('addressLine2', input.addressLine2, existing.addressLine2)
+  offer('city', input.city, existing.city)
+  offer('country', input.country, existing.country)
+  offer('idKind', input.idKind, existing.idKind)
+  offer('idIssuer', input.idIssuer, existing.idIssuer)
+  offer('idExpiresOn', input.idExpiresOn, existing.idExpiresOn)
+  offer(
+    'idNumber',
+    input.idNumber?.trim()
+      ? (input.idKind === 'EMIRATES_ID' ? formatEmiratesId(input.idNumber) : input.idNumber)
+      : null,
+    existing.idNumber,
+  )
+
+  if (Object.keys(patch).length === 0) return
+
+  /*
+   * Seeing the document again is itself a fact worth recording, even when
+   * nothing on it had changed — it is the difference between "checked in
+   * 2026" and "checked when we first met them in 2021".
+   */
+  const sawTheDocument = Boolean(input.idNumber?.trim())
+  await db.update(customers)
+    .set({
+      ...patch,
+      ...(sawTheDocument ? { idCheckedAt: new Date(), idCheckedById: actor.id } : {}),
+      updatedAt: new Date(),
+    } as Record<string, unknown>)
+    .where(eq(customers.id, id))
+
+  await recordAudit({
+    entityType: 'Customer', entityId: id, action: 'UPDATE', actorId: actor.id,
+    summary: `Details updated while buying a watch from them`,
+    changes: Object.fromEntries(
+      Object.entries(patch).map(([field, to]) => [field, { from: (existing as Record<string, unknown>)[field] ?? null, to }]),
+    ),
+  })
+}
+
 async function sellerRecord(input: PurchaseInput, actor: SessionUser): Promise<string> {
   if (input.customerId) {
     const [existing] = await db.select({ id: customers.id })
@@ -160,16 +278,23 @@ async function sellerRecord(input: PurchaseInput, actor: SessionUser): Promise<s
       .where(and(eq(customers.id, input.customerId), isNull(customers.deletedAt)))
       .limit(1)
     if (!existing) throw new NotFoundError('Seller')
+    await refreshSeller(existing.id, input, actor)
     return existing.id
   }
 
+  const found = await findSeller(input)
+  if (found) {
+    await refreshSeller(found, input, actor)
+    return found
+  }
+
   /*
-   * Through the CRM's own door, not around it.
+   * Nobody there, so through the CRM's own door.
    *
-   * `createCustomer` issues the C-0142 reference, refuses a duplicate
-   * email and writes the audit line. A second insert here would be a
-   * second way of making a person, and the one that skipped the reference
-   * would be the one the Customers screen could not show.
+   * `createCustomer` issues the C-0142 reference and writes the audit
+   * line. A second insert here would be a second way of making a person,
+   * and the one that skipped the reference would be the one the
+   * Customers screen could not show.
    */
   return createCustomer({
     firstName: input.firstName.trim(),
@@ -445,6 +570,79 @@ export async function listPurchases(limit = 100): Promise<PurchaseRow[]> {
     amountBase: row.amountBase,
     paymentMethod: row.paymentMethod,
   }))
+}
+
+/**
+ * Striking a purchase off the book, and taking the watch back with it.
+ *
+ * The watch and the purchase are one event. My own migration says a watch
+ * in stock with no purchase behind it is stock the business cannot prove
+ * it owns, and that is just as true of a purchase deleted out from under
+ * a watch as of one that was never written. So both go, together, or
+ * neither does.
+ *
+ * Soft, like every other delete here: the row stays, carrying who removed
+ * it and when, because a purchase is a document somebody outside this
+ * business is holding a copy of. "It never happened" is not something the
+ * database gets to say on its own.
+ *
+ * Refused outright once the watch has moved on. A sold watch has a sale
+ * against it, figures in a month's margin and may be on somebody's wrist;
+ * unmaking its purchase would leave the cost side of all of that pointing
+ * at nothing. That is a correction for a person to make deliberately, in
+ * the open, not a side effect of tidying a list.
+ */
+export async function deletePurchase(id: string, actor: SessionUser): Promise<void> {
+  const [row] = await db.select({
+    id: watchPurchases.id,
+    invoiceNo: watchPurchases.invoiceNo,
+    watchId: watchPurchases.watchId,
+    stockNo: watches.stockNo,
+    status: watches.status,
+  })
+    .from(watchPurchases)
+    .innerJoin(watches, eq(watches.id, watchPurchases.watchId))
+    .where(and(eq(watchPurchases.id, id), isNull(watchPurchases.deletedAt)))
+    .limit(1)
+
+  if (!row) throw new NotFoundError('Purchase')
+
+  if (row.status === 'SOLD' || row.status === 'SALE_AGREED') {
+    throw new ValidationError(
+      `Stock ${row.stockNo} has already been sold, so this purchase cannot be removed.`,
+      { purchase: 'Void the sale first if this needs undoing.' },
+    )
+  }
+
+  const [sold] = await db.select({ id: sales.id })
+    .from(sales)
+    .where(and(eq(sales.watchId, row.watchId), isNull(sales.deletedAt), isNull(sales.voidedAt)))
+    .limit(1)
+  if (sold) {
+    throw new ValidationError(
+      `Stock ${row.stockNo} has a sale against it, so this purchase cannot be removed.`,
+      { purchase: 'Void the sale first if this needs undoing.' },
+    )
+  }
+
+  const now = new Date()
+  await withTransaction(async () => {
+    await db.update(watchPurchases)
+      .set({ deletedAt: now, updatedAt: now })
+      .where(eq(watchPurchases.id, id))
+    await db.update(watches)
+      .set({ deletedAt: now, updatedAt: now })
+      .where(eq(watches.id, row.watchId))
+
+    await recordAudit({
+      entityType: 'Watch', entityId: row.watchId, action: 'DELETE', actorId: actor.id,
+      summary: `Stock ${row.stockNo} removed with purchase invoice ${row.invoiceNo}`,
+    })
+  })
+
+  logger.info('retail purchase deleted', {
+    purchaseId: id, watchId: row.watchId, invoiceNo: row.invoiceNo, actorId: actor.id,
+  })
 }
 
 /** Everything the invoice document needs, in one read. */
