@@ -238,6 +238,8 @@ export async function findSalesLedger(query: SaleQuery): Promise<Ledger> {
     // was invisible; now the row says what kind of deal it was.
     channel: 'COMMISSION',
     customerName: row.soldTo ?? row.soldFor,
+    // Carried so the ledger's customer column opens, like a sale's does.
+    customerId: row.customerId,
     /*
      * A linked fee carries its watch like any other row.
      *
@@ -296,6 +298,7 @@ export async function findSalesLedger(query: SaleQuery): Promise<Ledger> {
     marginBps: 0,
     channel: 'BUYBACK',
     customerName: row.customerName,
+    customerId: row.customerId,
     stockNo: 0,
     watchId: '',
     // Which month it is, where it is a month. "Interest, month 4" is what

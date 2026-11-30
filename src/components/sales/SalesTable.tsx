@@ -269,7 +269,20 @@ export function SalesTable({
                       the watch's own name to say what four words say here. */}
                   <span className="mt-0.5 block truncate text-caption text-content-secondary">
                     {SALE_CHANNEL_LABELS[sale.channel]}
-                    {sale.customerName ? ` · ${sale.customerName}` : ''}
+                    {/* The same way in as the table's column, because the
+                        phone is where somebody is most likely standing in
+                        front of the customer. */}
+                    {sale.customerName && sale.customerId ? (
+                      <>
+                        {' · '}
+                        <Link
+                          href={`/customers/${sale.customerId}`}
+                          className="text-content-primary underline underline-offset-2"
+                        >
+                          {sale.customerName}
+                        </Link>
+                      </>
+                    ) : (sale.customerName ? ` · ${sale.customerName}` : '')}
                     {sale.soldByName ? ` · ${sale.soldByName}` : ''}
                   </span>
                 </div>
@@ -467,7 +480,29 @@ export function SalesTable({
                   </Link>
                 )}
               </TD>
-              <TD className="text-content-secondary">{sale.customerName ?? '—'}</TD>
+              {/*
+                * The customer, as a way into their record.
+                *
+                * This was text. The ledger knew which account a sale
+                * belonged to and printed the name with nothing to open, so
+                * the one question the column invites — "what else have they
+                * bought?" — could only be answered by searching for them by
+                * hand on another page.
+                *
+                * A dash where nobody was captured, and plain text where the
+                * name was never matched to an account: an underline that
+                * goes nowhere is worse than no underline.
+                */}
+              <TD className="text-content-secondary">
+                {sale.customerId ? (
+                  <Link
+                    href={`/customers/${sale.customerId}`}
+                    className="text-content-primary hover:underline"
+                  >
+                    {sale.customerName ?? 'View customer'}
+                  </Link>
+                ) : (sale.customerName ?? '—')}
+              </TD>
               {/* "Not recorded" rather than a dash: a blank here is a fact
                   about every sale booked before the list existed, and it is
                   worth distinguishing from a customer nobody captured. */}

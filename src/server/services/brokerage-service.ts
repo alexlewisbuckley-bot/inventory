@@ -316,6 +316,8 @@ export async function amendBrokerage(
 export interface BrokerageRow {
   id: string
   description: string
+  /** The customer the fee was earned from, where they are in the book. */
+  customerId: string | null
   /** The watch of ours, where one is linked. Null for somebody else's. */
   watchId: string | null
   stockNo: number | null
@@ -361,6 +363,8 @@ export async function listBrokerages(
       description: brokerages.description,
       soldFor: brokerages.soldFor,
       soldTo: brokerages.soldTo,
+      // The account behind the name, so a brokered buyer opens like any other.
+      customerId: brokerages.customerId,
       brokeredOn: brokerages.brokeredOn,
       reference: brokerages.reference,
       feeAmount: brokerages.feeAmount,

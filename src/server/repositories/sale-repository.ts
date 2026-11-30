@@ -67,6 +67,14 @@ export interface SaleListItem {
   marginBps: number
   channel: SaleChannel
   customerName: string | null
+  /**
+   * The account behind the name, where there is one.
+   *
+   * Declared and selected so the ledger's customer column can be a link.
+   * It was neither: the name arrived as text with nothing to open, which
+   * is why a customer in the ledger was a dead end.
+   */
+  customerId: string | null
   stockNo: number
   watchId: string
   model: string
@@ -189,6 +197,7 @@ export async function findSales(query: SaleQuery) {
       amountUsd: sales.saleAmountUsd, amountGbp: sales.saleAmountGbp,
       profitUsd: sales.profitUsd, profitGbp: sales.profitGbp, marginBps: sales.marginBps,
       channel: sales.channel, customerName: sales.customerName,
+      customerId: sales.customerId,
       saleAmount: sales.saleAmount, saleCurrency: sales.saleCurrency,
       paymentStatus: sales.paymentStatus, deliveryStatus: sales.deliveryStatus,
       dueOn: sales.dueOn, paidOn: sales.paidOn, xeroSeenImportId: sales.xeroSeenImportId,

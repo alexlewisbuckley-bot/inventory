@@ -928,6 +928,8 @@ export async function listBuybackCharges(from?: Date, to?: Date, cap = 2000, sol
   xeroSeenImportId: string | null
   reference: string | null
   customerName: string
+  /** The account the loan is against, so the ledger can open it. */
+  customerId: string | null
   soldByName: string | null
 }>> {
   await accrueAllOpen()
@@ -959,6 +961,8 @@ export async function listBuybackCharges(from?: Date, to?: Date, cap = 2000, sol
       xeroSeenImportId: buybackCharges.xeroSeenImportId,
       reference: buybacks.reference,
       customerName: buybacks.customerName,
+      // Same reason: the ledger prints this name and had nothing to open.
+      customerId: buybacks.customerId,
       soldByName: salesPeople.name,
     })
     .from(buybackCharges)

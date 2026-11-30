@@ -3,6 +3,8 @@ import { revalidatePath } from 'next/cache'
 import { requireCapability } from '@/server/auth/session'
 import { rateLimit, LIMITS } from '@/server/auth/rate-limit'
 import { fileUnfiledDeals } from '@/server/services/customer-book'
+import { mergeCustomers, mergePreview } from '@/server/services/customer-merge'
+import { ConflictError, NotFoundError } from '@/lib/errors'
 import { logger } from '@/lib/logger'
 
 /**
@@ -32,4 +34,67 @@ export async function fileUnfiledAction(): Promise<{
     logger.error('filing unfiled deals failed', { error: (error as Error).message })
     return { ok: false, error: 'They could not be filed. Nothing was changed.' }
   }
+}
+
+/**
+ * What merging these two would do, before anybody commits to it.
+ *
+ * Read-only. The screen shows the counts and the blanks that would be
+ * filled, because "merge these" is irreversible in practice — the records
+ * can be separated again only by somebody who knows which sale came from
+ * which — and the person pressing it should see the size of it first.
+ */
+export async function mergePreviewAction(keepId: string, loseId: string): Promise<{
+  ok: boolean
+  preview?: Awaited<ReturnType<typeof mergePreview>>
+  error?: string
+}> {
+  await requireCapability('customer:read')
+  try {
+    return { ok: true, preview: await mergePreview(keepId, loseId) }
+  } catch (error) {
+    return { ok: false, error: messageFor(error) }
+  }
+}
+
+/**
+ * Merge them.
+ *
+ * Behind `customer:delete` rather than `customer:update`: one of the two
+ * records goes away, and whoever may not remove a customer may not remove
+ * one by merging it either.
+ */
+export async function mergeCustomersAction(keepId: string, loseId: string): Promise<{
+  ok: boolean
+  moved?: number
+  keepReference?: string
+  loseReference?: string
+  error?: string
+}> {
+  const user = await requireCapability('customer:delete')
+  rateLimit({ key: `merge-customers:${user.id}`, ...LIMITS.mutation })
+
+  try {
+    const result = await mergeCustomers(keepId, loseId, user)
+    revalidatePath('/customers')
+    revalidatePath('/sales')
+    return { ok: true, ...result }
+  } catch (error) {
+    logger.error('merging customers failed', { error: (error as Error).message })
+    return { ok: false, error: messageFor(error) }
+  }
+}
+
+/**
+ * The reason, where it is one somebody can act on.
+ *
+ * A conflict or a missing record says something useful — "that is the
+ * same customer twice" — and anything else is ours, not theirs, so it
+ * says so plainly rather than leaking a database error onto the screen.
+ */
+function messageFor(error: unknown): string {
+  if (error instanceof ConflictError || error instanceof NotFoundError) {
+    return (error as Error).message
+  }
+  return 'They could not be merged. Nothing was changed.'
 }
