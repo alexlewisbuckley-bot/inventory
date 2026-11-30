@@ -17,6 +17,7 @@ import { getRateTable } from './fx-service'
 import { logger } from '@/lib/logger'
 import { splitName } from '@/lib/customer-matching'
 import { findInBook, markTrade, type BookDetails } from './customer-book'
+import { resolveSource } from './trade-source'
 import {
   BASE_CURRENCY, PRODUCT_TYPE_NOUNS, WATCH_STATUS_LABELS,
   type CurrencyCode, type WatchStatus,
@@ -62,8 +63,24 @@ export async function createWatch(input: WatchCreateInput, actor: SessionUser): 
   const tradeMinor = input.tradeAmount ? Math.round(Number(input.tradeAmount) * 100) : null
   const tradeBase = tradeMinor === null ? null : toBase(tradeMinor, input.tradeCurrency, rates)
 
+  /*
+   * Where it came from, resolved before the transaction opens.
+   *
+   * Buying from a person can create a customer and the supplier row
+   * standing behind them, and both of those write their own audit lines.
+   * Doing it out here keeps the intake transaction to the watch itself.
+   */
+  const source = await resolveSource({
+    kind: input.sourceKind,
+    supplierId: input.supplierId,
+    customerId: input.sellerCustomerId,
+    customerName: input.sellerName,
+    customerEmail: input.sellerEmail,
+    customerPhone: input.sellerPhone,
+  }, actor)
+
   return withTransaction(async () => {
-    await assertReferencesExist(input.supplierId, input.locationId)
+    await assertReferencesExist(source.supplierId, input.locationId)
 
     if (input.serial) {
       const clash = await db.select({ id: watches.id, stockNo: watches.stockNo })
@@ -92,7 +109,7 @@ export async function createWatch(input: WatchCreateInput, actor: SessionUser): 
       year: input.year ?? null,
       condition: input.condition,
       boxPapers: input.boxPapers,
-      supplierId: input.supplierId,
+      supplierId: source.supplierId,
       purchaseDate: input.purchaseDate,
       purchasePriceGbp: priceGbp,
       // The same figure, not a conversion of it: both columns hold base minor

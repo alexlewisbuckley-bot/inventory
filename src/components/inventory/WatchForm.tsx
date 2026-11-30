@@ -34,6 +34,12 @@ export interface WatchFormValues {
   condition: string
   boxPapers: string
   supplierId: string
+  /** TRADE buys from a business; RETAIL buys from a person over the counter. */
+  sourceKind: 'TRADE' | 'RETAIL'
+  sellerCustomerId: string
+  sellerName: string
+  sellerEmail: string
+  sellerPhone: string
   purchaseDate: string
   purchaseAmount: string
   purchaseCurrency: CurrencyCode
@@ -61,6 +67,9 @@ const EMPTY: WatchFormValues = {
   // not, because the shop buys full sets. The dropdown on the watch is one
   // click for the rest.
   condition: 'UNKNOWN', boxPapers: 'FULL_SET', supplierId: '',
+  // Trade unless somebody says otherwise: most stock still comes from
+  // dealers, and this is the answer that costs nobody an extra click.
+  sourceKind: 'TRADE', sellerCustomerId: '', sellerName: '', sellerEmail: '', sellerPhone: '',
   purchaseDate: toDateInput(new Date()),
   purchaseAmount: '', purchaseCurrency: BASE_CURRENCY,
   estSaleAmount: '', estSaleCurrency: BASE_CURRENCY,
@@ -111,7 +120,8 @@ const INITIAL: ActionState = { ok: false }
  * concurrency token read when the form was opened.
  */
 export function WatchForm({
-  mode, initial, brands, suppliers, locations, owners = [], requestId, aiEnabled = false,
+  mode, initial, brands, suppliers, customers = [], locations, owners = [], requestId,
+  aiEnabled = false,
 }: {
   mode: 'create' | 'edit'
   initial?: Partial<WatchFormValues>
@@ -119,6 +129,8 @@ export function WatchForm({
   requestId?: string
   brands: Option[]
   suppliers: Option[]
+  /** The book, for stock bought from a person rather than a business. */
+  customers?: Option[]
   locations: Option[]
   owners?: Option[]
   /** Whether photographs can be read into the form. Off without an API key. */
@@ -310,21 +322,99 @@ export function WatchForm({
             value={values.serial} onChange={set('serial')}
             error={state.errors?.serial}
           />
-          <ComboSelect
-            name="supplierId" label="Supplier" required
-            value={values.supplierId}
-            onChange={(v) => setValues((c) => ({ ...c, supplierId: v }))}
-            placeholder="Choose a supplier…"
-            options={suppliers.map((s) => ({ value: s.id, label: s.name }))}
-            onCreate={async (label) => {
-              const result = await createSupplierInlineAction(label)
-              if (!result.ok || !result.id) { toast.error('Could not add supplier', result.message); return null }
-              if (result.message) toast.success(result.message)
-              return { value: result.id, label: result.name ?? label }
-            }}
-            createLabel="Add supplier"
-            error={state.errors?.supplierId}
-          />
+          {/*
+            * Where it came from, which is not always a business.
+            *
+            * This field was only ever "Supplier", so a watch bought over
+            * the counter from a member of the public could only be
+            * recorded by inventing a supplier for the person — and the
+            * list of businesses the firm buys from filled up with
+            * customers. Alex: "we need to consider this the same way we
+            * have the purchases tab and to have options for both supplier
+            * (B2B) and also retail (B2C customers)."
+            *
+            * Two radios rather than a dropdown, because the choice
+            * changes the field underneath it and a person should see that
+            * before they commit to it rather than after.
+            */}
+          <div className="sm:col-span-2">
+            <span className="mb-1.5 block text-small font-medium text-content-primary">
+              Bought from
+            </span>
+            <div className="flex flex-wrap gap-2">
+              {([
+                { value: 'TRADE', label: 'A supplier', hint: 'Dealer or business' },
+                { value: 'RETAIL', label: 'A customer', hint: 'Private seller, over the counter' },
+              ] as const).map((option) => {
+                const chosen = values.sourceKind === option.value
+                return (
+                  <button
+                    key={option.value}
+                    type="button"
+                    onClick={() => setValues((c) => ({ ...c, sourceKind: option.value }))}
+                    className={`flex-1 rounded-lg border px-3 py-2 text-left transition-colors ${
+                      chosen
+                        ? 'border-content-accent bg-surface-subtle'
+                        : 'border-line-subtle hover:border-content-secondary'
+                    }`}
+                  >
+                    <span className="block text-small font-bold text-content-primary">
+                      {option.label}
+                    </span>
+                    <span className="block text-caption text-content-secondary">{option.hint}</span>
+                  </button>
+                )
+              })}
+            </div>
+            <input type="hidden" name="sourceKind" value={values.sourceKind} />
+          </div>
+
+          {values.sourceKind === 'TRADE' ? (
+            <ComboSelect
+              name="supplierId" label="Supplier" required
+              value={values.supplierId}
+              onChange={(v) => setValues((c) => ({ ...c, supplierId: v }))}
+              placeholder="Choose a supplier…"
+              options={suppliers.map((s) => ({ value: s.id, label: s.name }))}
+              onCreate={async (label) => {
+                const result = await createSupplierInlineAction(label)
+                if (!result.ok || !result.id) { toast.error('Could not add supplier', result.message); return null }
+                if (result.message) toast.success(result.message)
+                return { value: result.id, label: result.name ?? label }
+              }}
+              createLabel="Add supplier"
+              error={state.errors?.supplierId}
+            />
+          ) : (
+            <ComboSelect
+              name="sellerCustomerId" label="Customer" required
+              value={values.sellerCustomerId}
+              onChange={(v) => setValues((c) => ({ ...c, sellerCustomerId: v, sellerName: '' }))}
+              placeholder="Search the customer book…"
+              options={customers.map((c) => ({ value: c.id, label: c.name }))}
+              onCreate={async (label) => {
+                /*
+                 * Typed, not created here.
+                 *
+                 * The name goes to the server, which files them through
+                 * the same door as every other name in this system — so a
+                 * returning seller joins the account they already have
+                 * rather than opening a second one. Making a customer
+                 * from this box would skip all of that.
+                 */
+                setValues((c) => ({ ...c, sellerCustomerId: '', sellerName: label }))
+                return { value: '', label }
+              }}
+              createLabel="Use this name"
+              hint={values.sellerName
+                ? `${values.sellerName} will be matched to the book, or added to it.`
+                : 'Who you bought it from. They are filed as a customer, not a supplier.'}
+              error={state.errors?.sellerCustomerId ?? state.errors?.sellerName}
+            />
+          )}
+          {values.sourceKind === 'RETAIL' && (
+            <input type="hidden" name="sellerName" value={values.sellerName} />
+          )}
           <TextField
             name="purchaseDate" label="Date of purchase" type="date" required
             value={values.purchaseDate} onChange={set('purchaseDate')}
@@ -339,7 +429,9 @@ export function WatchForm({
             currency={values.purchaseCurrency}
             onAmountChange={setField('purchaseAmount')}
             onCurrencyChange={(code: CurrencyCode) => setValues((c) => ({ ...c, purchaseCurrency: code }))}
-            hint="The amount you actually agreed with the supplier."
+            hint={values.sourceKind === 'RETAIL'
+              ? 'The amount you actually agreed with the seller.'
+              : 'The amount you actually agreed with the supplier.'}
             error={state.errors?.purchaseAmount}
           />
           {/* Between the two it sits between, so the three prices read in

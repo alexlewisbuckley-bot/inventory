@@ -304,3 +304,27 @@ export async function deleteSalesPersonAction(id: string): Promise<ActionState> 
     return toState(error, 'Could not remove that person.')
   }
 }
+
+/**
+ * Mark the suppliers that are really private individuals.
+ *
+ * Behind `supplier:update`, because that is what it is: a correction to
+ * how a supplier is classified. Nothing is deleted and no stock moves.
+ */
+export async function markPrivateSellersAction(): Promise<{
+  ok: boolean
+  marked?: number
+  error?: string
+}> {
+  const user = await requireCapability('supplier:manage')
+  try {
+    const { markPrivateSellers } = await import('@/server/services/trade-source')
+    const { marked } = await markPrivateSellers(user)
+    revalidatePath('/suppliers')
+    revalidatePath('/inventory/new')
+    return { ok: true, marked }
+  } catch (error) {
+    logger.error('marking private sellers failed', { error: (error as Error).message })
+    return { ok: false, error: 'They could not be marked. Nothing was changed.' }
+  }
+}

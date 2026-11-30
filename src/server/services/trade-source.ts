@@ -1,0 +1,238 @@
+import { and, eq, isNull, sql } from 'drizzle-orm'
+import { db, withTransaction } from '../db/client'
+import { customers, suppliers } from '../db/schema'
+import { recordAudit } from './audit'
+import { newId } from '@/lib/ids'
+import { NotFoundError, ValidationError } from '@/lib/errors'
+import { logger } from '@/lib/logger'
+import { linkCustomer } from './customer-book'
+import type { SessionUser } from '../auth/session'
+
+/**
+ * Where a watch came from, when that is not always a company.
+ *
+ * `watches.supplierId` is NOT NULL and means "where this watch came
+ * from", so every watch has to name one. That was fine while every watch
+ * was bought from the trade. It stopped being fine the moment the
+ * business started buying over the counter: the only way to add such a
+ * watch was to invent a supplier called "Daniel Buckley", and the supplier
+ * list — which is a list of businesses the firm trades with — filled up
+ * with private individuals.
+ *
+ * Alex: "supplier has now linked several cases of retail customers to
+ * suppliers which is B2B, we need to consider this the same way we have
+ * the purchases tab and to have options for both supplier (B2B) and also
+ * retail (B2C customers)."
+ *
+ * So buying is one question asked two ways. From the trade, the answer is
+ * a supplier and there is nothing else to record. From a person, the
+ * answer is a customer — which is where this system already keeps a
+ * person — and the supplier row behind it is bookkeeping, created here,
+ * marked as what it is, and tied to the customer so the two can never
+ * drift apart.
+ *
+ * The type already existed and nothing had ever set it. PRIVATE_SELLER has
+ * been in the enum since the beginning; every supplier in the book reads
+ * UNKNOWN.
+ */
+
+export type SourceKind = 'TRADE' | 'RETAIL'
+
+export interface SourceInput {
+  kind: SourceKind
+  /** Trade: the supplier picked from the list. */
+  supplierId?: string | null
+  /** Retail: an account already in the book, picked rather than typed. */
+  customerId?: string | null
+  /** Retail: what was typed, when they are not in the book yet. */
+  customerName?: string | null
+  customerEmail?: string | null
+  customerPhone?: string | null
+}
+
+export interface Source {
+  /** What goes on the watch, always. */
+  supplierId: string
+  /** The person, where the watch came from one. */
+  customerId: string | null
+}
+
+/**
+ * The supplier row standing behind a private seller.
+ *
+ * One per customer, reused. The alternative — matching on the name every
+ * time, which is what the purchase screen did — makes a second row the
+ * first time somebody's name is typed differently, and then the book has
+ * two suppliers for one person again.
+ *
+ * Marked PRIVATE_SELLER so that every list of suppliers can tell the
+ * difference between a business the firm trades with and a row that only
+ * exists because a column is NOT NULL.
+ */
+export async function privateSellerFor(
+  customerId: string,
+  actor: SessionUser,
+): Promise<string> {
+  const [customer] = await db
+    .select({
+      id: customers.id,
+      supplierId: customers.supplierId,
+      firstName: customers.firstName,
+      lastName: customers.lastName,
+      company: customers.company,
+      email: customers.email,
+      phone: customers.phone,
+      country: customers.country,
+    })
+    .from(customers)
+    .where(and(eq(customers.id, customerId), isNull(customers.deletedAt)))
+    .limit(1)
+  if (!customer) throw new NotFoundError('Customer')
+
+  if (customer.supplierId) {
+    const [existing] = await db.select({ id: suppliers.id }).from(suppliers)
+      .where(and(eq(suppliers.id, customer.supplierId), isNull(suppliers.deletedAt))).limit(1)
+    if (existing) return existing.id
+  }
+
+  const name = [customer.firstName, customer.lastName].filter(Boolean).join(' ').trim()
+    || customer.company
+    || 'Private seller'
+
+  return withTransaction(async () => {
+    const id = newId('sup')
+    await db.insert(suppliers).values({
+      id,
+      name,
+      entityType: 'PRIVATE_SELLER',
+      // Carried over so the supplier row is not a name with nothing on it;
+      // it is the same person and the same contact details.
+      email: customer.email,
+      phone: customer.phone,
+      country: customer.country,
+    })
+    // Both ways, so neither can be found without the other.
+    await db.update(customers).set({ supplierId: id, updatedAt: new Date() })
+      .where(eq(customers.id, customerId))
+
+    await recordAudit({
+      entityType: 'Supplier', entityId: id, action: 'CREATE', actorId: actor.id,
+      summary: `${name} recorded as a private seller, for stock bought from them`,
+    })
+    logger.info('private seller created', { supplierId: id, customerId })
+    return id
+  })
+}
+
+/**
+ * Answer "where did this come from", whichever way it was asked.
+ *
+ * Returns the supplier the watch will carry and, where there was one, the
+ * person behind it — so the caller can put both on the record and they
+ * cannot drift apart.
+ */
+export async function resolveSource(input: SourceInput, actor: SessionUser): Promise<Source> {
+  if (input.kind === 'TRADE') {
+    const supplierId = input.supplierId?.trim()
+    if (!supplierId) {
+      throw new ValidationError('Choose a supplier.', { supplierId: 'Choose a supplier.' })
+    }
+    const [supplier] = await db.select({ id: suppliers.id }).from(suppliers)
+      .where(and(eq(suppliers.id, supplierId), isNull(suppliers.deletedAt))).limit(1)
+    if (!supplier) throw new NotFoundError('Supplier')
+    return { supplierId: supplier.id, customerId: null }
+  }
+
+  /*
+   * A person, found or opened through the same door as every other name
+   * in this system. Picking them from the book is better than typing
+   * them, but typing them must work: the watch is on the counter and the
+   * person adding it should not have to go and make a customer first.
+   */
+  const customerId = input.customerId?.trim()
+    || await linkCustomer({
+      fullName: input.customerName,
+      email: input.customerEmail,
+      phone: input.customerPhone,
+      trade: false,
+    }, actor)
+
+  if (!customerId) {
+    throw new ValidationError('Say who you bought it from.', {
+      customerName: 'Enter their name.',
+    })
+  }
+
+  return { supplierId: await privateSellerFor(customerId, actor), customerId }
+}
+
+/**
+ * Suppliers that are really private individuals, misfiled as businesses.
+ *
+ * Every one of these was made because a watch had to name a supplier and
+ * the only field on offer was a business. They are found by having stock
+ * against them and a customer of the same name already in the book —
+ * which is the evidence, not a guess about the shape of the name.
+ */
+export async function misfiledSuppliers(): Promise<Array<{
+  supplierId: string
+  supplierName: string
+  customerId: string
+  reference: string
+  watches: number
+}>> {
+  const rows = await db.execute(sql`
+    select s.id as supplier_id, s.name as supplier_name,
+           c.id as customer_id, c.reference,
+           (select count(*)::int from watches w where w.supplier_id = s.id) as watches
+    from suppliers s
+    join customers c
+      on c.deleted_at is null
+     and lower(trim(coalesce(c.first_name, '') || ' ' || coalesce(c.last_name, ''))) = lower(trim(s.name))
+    where s.deleted_at is null
+      and s.entity_type = 'UNKNOWN'
+      and c.supplier_id is null
+      and trim(s.name) <> ''
+    order by s.name`)
+
+  return rows.map((row) => ({
+    supplierId: String(row.supplier_id),
+    supplierName: String(row.supplier_name),
+    customerId: String(row.customer_id),
+    reference: String(row.reference),
+    watches: Number(row.watches ?? 0),
+  }))
+}
+
+/**
+ * Mark them, and tie them to the person they are.
+ *
+ * Nothing is deleted and no stock moves: the supplier row stays exactly
+ * where it is, because watches point at it. All that changes is that the
+ * book now says what the row is, and which customer it belongs to — which
+ * is enough to keep it out of the list of businesses to buy from.
+ */
+export async function markPrivateSellers(
+  actor: SessionUser,
+): Promise<{ marked: number }> {
+  const found = await misfiledSuppliers()
+  if (found.length === 0) return { marked: 0 }
+
+  await withTransaction(async () => {
+    for (const row of found) {
+      await db.update(suppliers)
+        .set({ entityType: 'PRIVATE_SELLER', updatedAt: new Date() })
+        .where(eq(suppliers.id, row.supplierId))
+      await db.update(customers)
+        .set({ supplierId: row.supplierId, updatedAt: new Date() })
+        .where(eq(customers.id, row.customerId))
+    }
+  })
+
+  await recordAudit({
+    entityType: 'Supplier', entityId: 'book', action: 'UPDATE', actorId: actor.id,
+    summary: `${found.length} supplier${found.length === 1 ? '' : 's'} marked as private sellers`,
+  })
+  logger.info('private sellers marked', { marked: found.length, actorId: actor.id })
+  return { marked: found.length }
+}
