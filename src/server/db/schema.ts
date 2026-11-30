@@ -17,7 +17,7 @@ import {
   BUYBACK_CHARGE_KINDS, BUYBACK_STATUSES,
   REGISTER_CHECK_STATUSES, ROLES, SALE_CHANNELS, SAVED_VIEW_OBJECTS,
   STOCK_CHECK_LINE_STATUSES, STOCK_CHECK_STATUSES, TASK_KINDS, TASK_STATUSES, THEMES,
-  VAT_CHECK_STATUSES, VAT_SCHEMES, WATCH_STATUSES,
+  PAYMENT_METHODS, VAT_CHECK_STATUSES, VAT_SCHEMES, WATCH_STATUSES,
   PRIZE_KINDS, PRIZE_RULES,
   WALLET_CHAINS, TRANSFER_DIRECTIONS, LINK_BASES,
 } from '@/lib/enums'
@@ -2863,4 +2863,89 @@ export type XeroInvoiceRow = typeof xeroInvoices.$inferSelect
 export type NewXeroInvoiceRow = typeof xeroInvoices.$inferInsert
 export type XeroLink = typeof xeroLinks.$inferSelect
 export type NewXeroLink = typeof xeroLinks.$inferInsert
+/**
+ * A watch bought from the person who owned it.
+ *
+ * Stock has arrived two ways until now: a trade invoice read by
+ * `invoice-service`, and a defaulted buy-back. Neither fits a private
+ * seller walking in with a watch, because there is no invoice to read —
+ * WE write it. A self-billing invoice, issued on the seller's behalf, is
+ * why this needs a record of its own rather than a note on the watch.
+ *
+ * What has to survive an audit years later is not the watch, which is in
+ * `watches` either way. It is the evidence that the business bought it
+ * legitimately from a named individual at a stated price.
+ */
+export const watchPurchases = pgTable(
+  'watch_purchases',
+  {
+    id: text('id').primaryKey(),
+    /**
+     * The number on the document, as the customer's copy shows it.
+     *
+     * Issued in sequence and editable, because the business is already at
+     * 80 on a sequence this system did not write — a run of Word documents
+     * in a folder. Insisting on starting at 1 would leave two sequences
+     * both claiming to be the purchase ledger.
+     */
+    invoiceNo: text('invoice_no').notNull(),
+    invoiceDate: timestamp('invoice_date', { withTimezone: true }).notNull(),
+    /**
+     * Who sold it.
+     *
+     * Their address, contact details and identity document live on the CRM
+     * record and are deliberately not copied here: one of the two would go
+     * stale and nobody would know which.
+     */
+    customerId: text('customer_id').notNull().references((): AnyPgColumn => customers.id),
+    /**
+     * The same person, as the stock book files them.
+     *
+     * `watches.supplierId` is NOT NULL and means "where this watch came
+     * from". A private seller is the supplier of that watch in every sense
+     * the book means it — the reasoning a defaulted buy-back already uses.
+     */
+    supplierId: text('supplier_id').notNull().references((): AnyPgColumn => suppliers.id),
+    watchId: text('watch_id').notNull().references((): AnyPgColumn => watches.id),
+    /** What was paid, as agreed and in base minor units. */
+    amount: integer('amount').notNull(),
+    currency: text('currency', { enum: CURRENCIES }).notNull().default('AED'),
+    fxRate: integer('fx_rate'),
+    amountBase: integer('amount_base').notNull(),
+    paymentMethod: text('payment_method', { enum: PAYMENT_METHODS }).notNull(),
+    /**
+     * Where the money was sent, when it was sent anywhere.
+     *
+     * Printed on the customer's copy, because the seller needs to see the
+     * account their money is going to. Null for cash and for USDT.
+     */
+    bankAccountName: text('bank_account_name'),
+    bankName: text('bank_name'),
+    bankAccountNumber: text('bank_account_number'),
+    bankIban: text('bank_iban'),
+    bankSwift: text('bank_swift'),
+    /**
+     * Margin, in practice always: a watch bought from a private individual
+     * carries no reclaimable input VAT, and the invoice says so in as many
+     * words. A column rather than a constant so it can be compared against
+     * the watch's own, which is the one the reports read.
+     */
+    vatScheme: text('vat_scheme', { enum: VAT_SCHEMES }).notNull().default('MARGIN'),
+    notes: text('notes'),
+    createdById: text('created_by_id').references(() => users.id, { onDelete: 'set null' }),
+    createdAt: createdAt(),
+    updatedAt: updatedAt(),
+    deletedAt: timestamp('deleted_at', { withTimezone: true }),
+  },
+  (t) => ({
+    invoiceNoIdx: uniqueIndex('watch_purchases_invoice_no_idx').on(t.invoiceNo),
+    watchIdx: uniqueIndex('watch_purchases_watch_idx').on(t.watchId),
+    customerIdx: index('watch_purchases_customer_idx').on(t.customerId),
+    dateIdx: index('watch_purchases_date_idx').on(t.invoiceDate),
+  }),
+)
+
+export type WatchPurchase = typeof watchPurchases.$inferSelect
+export type NewWatchPurchase = typeof watchPurchases.$inferInsert
+
 export type CustomerAlias = typeof customerAliases.$inferSelect

@@ -96,6 +96,15 @@ export function navGroups(role: Role, counts: SidebarCounts): NavGroup[] {
         // and money earned, and the people who read the ledger are the
         // people who need to know what is out on loan.
         { href: '/buybacks', label: 'Buy-backs', icon: HandCoins, capability: 'buyback:read', match: '/buybacks' },
+        /*
+         * Buying from a private seller, which is money out and stock in.
+         *
+         * Beside the buy-backs rather than under Stock, because the act is
+         * a transaction with a person — their ID, their address, a document
+         * to hand them — and only its last step is a watch appearing on a
+         * shelf.
+         */
+        { href: '/purchases', label: 'Purchases', icon: HandCoins, capability: 'watch:create', match: '/purchases' },
       ],
     },
     {
