@@ -7,6 +7,7 @@ import { brands, locations, owners, suppliers } from '@/server/db/schema'
 import { getWatchDetail } from '@/server/services/watch-service'
 import { PageHeader } from '@/components/layout/PageHeader'
 import { WatchForm } from '@/components/inventory/WatchForm'
+import { tradeSuppliers, pickableCustomers } from '@/server/services/trade-source'
 import { toMajor } from '@/lib/money'
 import { BASE_CURRENCY } from '@/lib/enums'
 import { toDateInput } from '@/lib/dates'
@@ -19,10 +20,12 @@ export default async function EditWatchPage({ params }: { params: { id: string }
   const record = await getWatchDetail(params.id).catch(() => null)
   if (!record) notFound()
 
-  const [brandRows, supplierRows, locationRows, ownerRows] = await Promise.all([
+  const [brandRows, supplierRows, customerRows, locationRows, ownerRows] = await Promise.all([
     db.select({ id: brands.id, name: brands.name }).from(brands).orderBy(asc(brands.name)),
-    db.select({ id: suppliers.id, name: suppliers.name }).from(suppliers)
-      .where(isNull(suppliers.deletedAt)).orderBy(asc(suppliers.name)),
+    // The same two lists the intake form offers, from the same place, so
+    // the choice this form shows works on both screens.
+    tradeSuppliers(),
+    pickableCustomers(),
     db.select({ id: locations.id, name: locations.name }).from(locations)
       .where(isNull(locations.deletedAt)).orderBy(asc(locations.sortOrder)),
     db.select({ id: owners.id, name: owners.name }).from(owners)
@@ -47,6 +50,7 @@ export default async function EditWatchPage({ params }: { params: { id: string }
           mode="edit"
           brands={brandRows}
           suppliers={supplierRows}
+          customers={customerRows}
           locations={locationRows}
           owners={ownerRows}
           initial={{

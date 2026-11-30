@@ -10,6 +10,8 @@ import { downscaleImage } from '@/lib/downscale'
 import type { IntakeReading } from '@/app/api/intake/read/route'
 import { createWatchAction, updateWatchAction } from '@/app/actions/watches'
 import { createSupplierInlineAction } from '@/app/actions/reference'
+import { sellerDetailsAction } from '@/app/actions/customer-book'
+import { splitName } from '@/lib/customer-matching'
 import { ChevronDown } from 'lucide-react'
 import type { ActionState } from '@/app/actions/auth'
 import {
@@ -37,9 +39,13 @@ export interface WatchFormValues {
   /** TRADE buys from a business; RETAIL buys from a person over the counter. */
   sourceKind: 'TRADE' | 'RETAIL'
   sellerCustomerId: string
-  sellerName: string
+  sellerFirstName: string
+  sellerLastName: string
   sellerEmail: string
   sellerPhone: string
+  sellerAddressLine1: string
+  sellerCity: string
+  sellerCountry: string
   purchaseDate: string
   purchaseAmount: string
   purchaseCurrency: CurrencyCode
@@ -69,7 +75,9 @@ const EMPTY: WatchFormValues = {
   condition: 'UNKNOWN', boxPapers: 'FULL_SET', supplierId: '',
   // Trade unless somebody says otherwise: most stock still comes from
   // dealers, and this is the answer that costs nobody an extra click.
-  sourceKind: 'TRADE', sellerCustomerId: '', sellerName: '', sellerEmail: '', sellerPhone: '',
+  sourceKind: 'TRADE', sellerCustomerId: '',
+  sellerFirstName: '', sellerLastName: '', sellerEmail: '', sellerPhone: '',
+  sellerAddressLine1: '', sellerCity: '', sellerCountry: '',
   purchaseDate: toDateInput(new Date()),
   purchaseAmount: '', purchaseCurrency: BASE_CURRENCY,
   estSaleAmount: '', estSaleCurrency: BASE_CURRENCY,
@@ -389,7 +397,37 @@ export function WatchForm({
             <ComboSelect
               name="sellerCustomerId" label="Customer" required
               value={values.sellerCustomerId}
-              onChange={(v) => setValues((c) => ({ ...c, sellerCustomerId: v, sellerName: '' }))}
+              onChange={(v) => {
+                const label = customers.find((c) => c.id === v)?.name ?? ''
+                // The label carries the company after a separator; the
+                // name fields want the person, not "Harley · Trend Sourcing".
+                const person = label.split(' · ')[0]
+                const split = splitName(person)
+                setValues((c) => ({
+                  ...c,
+                  sellerCustomerId: v,
+                  sellerFirstName: split.firstName,
+                  sellerLastName: split.lastName,
+                }))
+                // What the book already holds, so the boxes below show
+                // their phone and address rather than looking unfilled.
+                if (v) {
+                  void sellerDetailsAction(v).then((result) => {
+                    if (!result.ok || !result.details) return
+                    const d = result.details
+                    setValues((c) => (c.sellerCustomerId !== v ? c : {
+                      ...c,
+                      sellerFirstName: d.firstName || c.sellerFirstName,
+                      sellerLastName: d.lastName || c.sellerLastName,
+                      sellerEmail: d.email,
+                      sellerPhone: d.phone,
+                      sellerAddressLine1: d.addressLine1,
+                      sellerCity: d.city,
+                      sellerCountry: d.country,
+                    }))
+                  })
+                }
+              }}
               placeholder="Search the customer book…"
               options={customers.map((c) => ({ value: c.id, label: c.name }))}
               onCreate={async (label) => {
@@ -402,18 +440,85 @@ export function WatchForm({
                  * rather than opening a second one. Making a customer
                  * from this box would skip all of that.
                  */
-                setValues((c) => ({ ...c, sellerCustomerId: '', sellerName: label }))
+                const split = splitName(label)
+                setValues((c) => ({
+                  ...c,
+                  sellerCustomerId: '',
+                  sellerFirstName: split.firstName,
+                  sellerLastName: split.lastName,
+                }))
                 return { value: '', label }
               }}
               createLabel="Use this name"
-              hint={values.sellerName
-                ? `${values.sellerName} will be matched to the book, or added to it.`
-                : 'Who you bought it from. They are filed as a customer, not a supplier.'}
-              error={state.errors?.sellerCustomerId ?? state.errors?.sellerName}
+              hint="Search for them, or type a name to add somebody new."
+              error={state.errors?.sellerCustomerId}
             />
           )}
-          {values.sourceKind === 'RETAIL' && (
-            <input type="hidden" name="sellerName" value={values.sellerName} />
+
+          {/*
+            * What the business has to be able to say about them.
+            *
+            * Alex: "if customer is selected we should ask details like
+            * first name, last name, phone number, email address, home
+            * address etc ... keep it as short as possible but ensure we
+            * retain critical information."
+            *
+            * So: the short list, and only once somebody is actually on
+            * the form. An empty block sitting under an empty picker is
+            * seven boxes asking to be filled about nobody.
+            *
+            * Picking an existing customer fills these from their record.
+            * Anything typed into a box the record has nothing in is
+            * written back; anything it already holds is left alone, which
+            * is the same rule the purchase screen follows. A blank means
+            * "not asked", never "no longer true".
+            */}
+          {values.sourceKind === 'RETAIL'
+            && (values.sellerCustomerId || values.sellerFirstName || values.sellerLastName) && (
+            <div className="rounded-lg border border-line-subtle bg-surface-subtle p-3 sm:col-span-2">
+              <p className="mb-2 text-caption text-content-secondary">
+                {values.sellerCustomerId
+                  ? 'From the customer book. Anything blank here is saved against them.'
+                  : 'New to the book. These are saved against them.'}
+              </p>
+              <div className="grid gap-3 sm:grid-cols-2">
+                <TextField
+                  name="sellerFirstName" label="First name"
+                  value={values.sellerFirstName} onChange={set('sellerFirstName')}
+                  error={state.errors?.sellerFirstName}
+                />
+                <TextField
+                  name="sellerLastName" label="Last name" required
+                  value={values.sellerLastName} onChange={set('sellerLastName')}
+                  error={state.errors?.sellerLastName}
+                />
+                <TextField
+                  name="sellerPhone" label="Phone"
+                  value={values.sellerPhone} onChange={set('sellerPhone')}
+                  error={state.errors?.sellerPhone}
+                />
+                <TextField
+                  name="sellerEmail" label="Email" type="email"
+                  value={values.sellerEmail} onChange={set('sellerEmail')}
+                  error={state.errors?.sellerEmail}
+                />
+                <TextField
+                  name="sellerAddressLine1" label="Home address" className="sm:col-span-2"
+                  value={values.sellerAddressLine1} onChange={set('sellerAddressLine1')}
+                  error={state.errors?.sellerAddressLine1}
+                />
+                <TextField
+                  name="sellerCity" label="City"
+                  value={values.sellerCity} onChange={set('sellerCity')}
+                  error={state.errors?.sellerCity}
+                />
+                <TextField
+                  name="sellerCountry" label="Country"
+                  value={values.sellerCountry} onChange={set('sellerCountry')}
+                  error={state.errors?.sellerCountry}
+                />
+              </div>
+            </div>
           )}
           <TextField
             name="purchaseDate" label="Date of purchase" type="date" required

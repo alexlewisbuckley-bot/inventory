@@ -3,7 +3,7 @@ import { alias } from 'drizzle-orm/pg-core'
 import { db } from '../db/client'
 import { liveSale } from '../db/predicates'
 import {
-  activities, brands, customers, customerBrands, deals, dealStageEvents, offers,
+  activities, brands, brokerages, customers, customerBrands, deals, dealStageEvents, offers,
   partnerAgents, partners, sales, suppliers, tasks, users, watches, watchRequests,
   requestEnquiries,
 } from '../db/schema'
@@ -202,7 +202,9 @@ export async function getCustomer(id: string) {
 
 /** Everything the customer record needs, in one round trip. */
 export async function getCustomerContext(id: string) {
-  const [favouriteBrands, purchases, openDeals, requests, openTasks, recentOffers] = await Promise.all([
+  const [
+    favouriteBrands, ownStock, brokered, openDeals, requests, openTasks, recentOffers,
+  ] = await Promise.all([
     db.select({ id: brands.id, name: brands.name })
       .from(customerBrands)
       .innerJoin(brands, eq(brands.id, customerBrands.brandId))
@@ -227,6 +229,48 @@ export async function getCustomerContext(id: string) {
       .innerJoin(brands, eq(brands.id, watches.brandId))
       .where(and(eq(sales.customerId, id), liveSale()))
       .orderBy(desc(sales.saleDate)),
+
+    /*
+     * The watches they bought through us rather than from us.
+     *
+     * A brokered deal is still this customer buying a watch, and before
+     * this it was invisible on their record: a page saying "Watches
+     * bought 0" and "Nothing recorded against this customer yet" about
+     * somebody the ledger showed buying a Richard Mille that morning.
+     *
+     * Alex: "These deals and profits should still be tracked within the
+     * customers for commission based invoices, they have still bought a
+     * watch and there is still a deal we can connect to that specific
+     * customer."
+     *
+     * The money is the fee, which is what the business actually earned —
+     * the price the customer paid the owner is not ours and was never
+     * recorded. So it is both the amount and the profit, exactly as the
+     * sales ledger already treats a commission, and the row says what
+     * kind of deal it was so the figure cannot be misread as the watch's
+     * price.
+     */
+    db.select({
+      id: brokerages.id,
+      reference: brokerages.reference,
+      brokeredOn: brokerages.brokeredOn,
+      feeBase: brokerages.feeBase,
+      paymentStatus: brokerages.paymentStatus,
+      description: brokerages.description,
+      watchId: brokerages.watchId,
+      stockNo: watches.stockNo,
+      model: watches.model,
+      brandName: brands.name,
+    })
+      .from(brokerages)
+      .leftJoin(watches, eq(watches.id, brokerages.watchId))
+      .leftJoin(brands, eq(brands.id, watches.brandId))
+      .where(and(
+        eq(brokerages.customerId, id),
+        isNull(brokerages.deletedAt),
+        isNull(brokerages.voidedAt),
+      ))
+      .orderBy(desc(brokerages.brokeredOn)),
 
     db.select({
       id: deals.id,
@@ -281,6 +325,30 @@ export async function getCustomerContext(id: string) {
       .orderBy(desc(offers.createdAt))
       .limit(10),
   ])
+
+  /*
+   * One list, newest first, because that is the question the page asks:
+   * what has this customer bought. Which of our two tables it came out of
+   * is our bookkeeping, not theirs.
+   */
+  const purchases = [
+    ...ownStock.map((row) => ({ ...row, kind: 'SALE' as const })),
+    ...brokered.map((row) => ({
+      kind: 'COMMISSION' as const,
+      saleId: row.id,
+      invoiceNo: row.reference ?? '—',
+      saleDate: row.brokeredOn,
+      amountGbp: row.feeBase,
+      profitGbp: row.feeBase,
+      paymentStatus: row.paymentStatus,
+      deliveryStatus: 'COLLECTED',
+      watchId: row.watchId,
+      stockNo: row.stockNo,
+      // A fee on somebody else's watch has only the description to go on.
+      model: row.model ?? row.description,
+      brandName: row.brandName,
+    })),
+  ].sort((a, b) => b.saleDate.getTime() - a.saleDate.getTime())
 
   return { favouriteBrands, purchases, openDeals, requests, openTasks, recentOffers }
 }

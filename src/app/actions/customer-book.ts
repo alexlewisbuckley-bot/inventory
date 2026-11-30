@@ -99,3 +99,47 @@ function messageFor(error: unknown): string {
   }
   return 'They could not be merged. Nothing was changed.'
 }
+
+/**
+ * What the book already knows about somebody, for the intake form.
+ *
+ * So picking a customer shows their phone and address rather than an
+ * empty set of boxes that look like they need filling in. Behind
+ * `customer:read` — it is the customer book, and the intake form is not a
+ * way around who may see it.
+ */
+export async function sellerDetailsAction(customerId: string): Promise<{
+  ok: boolean
+  details?: {
+    firstName: string
+    lastName: string
+    email: string
+    phone: string
+    addressLine1: string
+    city: string
+    country: string
+  }
+}> {
+  await requireCapability('customer:read')
+  const { db } = await import('@/server/db/client')
+  const { customers } = await import('@/server/db/schema')
+  const { and, eq, isNull } = await import('drizzle-orm')
+
+  const [row] = await db.select({
+    firstName: customers.firstName, lastName: customers.lastName,
+    email: customers.email, phone: customers.phone,
+    addressLine1: customers.addressLine1, city: customers.city, country: customers.country,
+  }).from(customers)
+    .where(and(eq(customers.id, customerId), isNull(customers.deletedAt)))
+    .limit(1)
+
+  if (!row) return { ok: false }
+  return {
+    ok: true,
+    details: {
+      firstName: row.firstName ?? '', lastName: row.lastName ?? '',
+      email: row.email ?? '', phone: row.phone ?? '',
+      addressLine1: row.addressLine1 ?? '', city: row.city ?? '', country: row.country ?? '',
+    },
+  }
+}

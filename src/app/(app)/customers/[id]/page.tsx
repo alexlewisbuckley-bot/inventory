@@ -89,6 +89,16 @@ export default async function CustomerPage({ params }: { params: { id: string } 
 
   const lifetime = context.purchases.reduce((sum, purchase) => sum + purchase.amountGbp, 0)
   const profit = context.purchases.reduce((sum, purchase) => sum + purchase.profitGbp, 0)
+  /*
+   * Whether any of that figure is a fee rather than a price.
+   *
+   * On a brokered deal the business never knew what the customer paid the
+   * owner — only what it earned arranging it. Summing the two kinds into
+   * one number is right, because it is what this customer has been worth;
+   * saying nothing about it would let the total be read as what they
+   * spent, which it is not.
+   */
+  const brokered = context.purchases.filter((purchase) => purchase.kind === 'COMMISSION').length
   const openValue = context.openDeals
     .filter((deal) => deal.stage !== 'WON' && deal.stage !== 'LOST')
     .reduce((sum, deal) => sum + (deal.valueGbp ?? 0), 0)
@@ -198,7 +208,9 @@ export default async function CustomerPage({ params }: { params: { id: string } 
         <StatCard label="Watches bought" value={context.purchases.length}
           caption={context.purchases.length === 0 ? 'Nothing yet' : `Last on ${formatDate(context.purchases[0]!.saleDate)}`} />
         <StatCard label="Lifetime spend" value={money(lifetime)} tone="default"
-          caption={`${money(profit)} profit to us`} />
+          caption={brokered > 0
+            ? `${money(profit)} to us · includes ${brokered} brokered`
+            : `${money(profit)} profit to us`} />
         <StatCard label="Open pipeline" value={money(openValue)} tone="accent"
           caption={`${context.openDeals.filter((d) => d.stage !== 'WON' && d.stage !== 'LOST').length} live deals`} />
         <StatCard
@@ -236,18 +248,24 @@ export default async function CustomerPage({ params }: { params: { id: string } 
               </CardBody>
             ) : (
               <ul className="divide-y divide-line-subtle">
-                {context.purchases.map((purchase) => (
-                  <li key={purchase.saleId}>
-                    <Link href={`/inventory/${purchase.watchId}`} className="flex items-center gap-4 px-6 py-4 transition-colors hover:bg-surface-subtle">
+                {context.purchases.map((purchase) => {
+                  /*
+                   * A brokered deal may be on a watch that was never ours,
+                   * so there is nothing to open. The row still belongs
+                   * here — they bought it — it simply does not link.
+                   */
+                  const inner = (
+                    <>
                       <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-md bg-surface-subtle text-content-secondary" aria-hidden>
                         <Watch className="h-4 w-4" />
                       </span>
                       <span className="min-w-0 flex-1">
                         <span className="block truncate text-small font-bold text-content-primary">
-                          {purchase.brandName} {purchase.model}
+                          {[purchase.brandName, purchase.model].filter(Boolean).join(' ')}
                         </span>
                         <span className="block truncate text-caption text-content-secondary">
-                          Stock {purchase.stockNo} · {purchase.invoiceNo} · {formatDate(purchase.saleDate)}
+                          {purchase.stockNo ? `Stock ${purchase.stockNo} · ` : ''}
+                          {purchase.invoiceNo} · {formatDate(purchase.saleDate)}
                         </span>
                       </span>
                       <span className="shrink-0 text-right">
@@ -255,12 +273,26 @@ export default async function CustomerPage({ params }: { params: { id: string } 
                           {money(purchase.amountGbp)}
                         </span>
                         <span className="block text-caption text-content-secondary">
-                          {purchase.paymentStatus === 'PAID' ? 'Paid' : purchase.paymentStatus.toLowerCase()}
+                          {/* Said on the row, so the figure beside it is
+                              never read as the price of the watch: on a
+                              brokered deal it is our fee, and the price
+                              they paid the owner was never ours to know. */}
+                          {purchase.kind === 'COMMISSION'
+                            ? 'Our fee · brokered'
+                            : (purchase.paymentStatus === 'PAID' ? 'Paid' : purchase.paymentStatus.toLowerCase())}
                         </span>
                       </span>
-                    </Link>
-                  </li>
-                ))}
+                    </>
+                  )
+                  const className = 'flex items-center gap-4 px-6 py-4 transition-colors hover:bg-surface-subtle'
+                  return (
+                    <li key={purchase.saleId}>
+                      {purchase.watchId
+                        ? <Link href={`/inventory/${purchase.watchId}`} className={className}>{inner}</Link>
+                        : <span className={className}>{inner}</span>}
+                    </li>
+                  )
+                })}
               </ul>
             )}
           </Card>

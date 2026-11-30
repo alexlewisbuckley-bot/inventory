@@ -32,7 +32,7 @@ describe('where a watch was bought', () => {
      * counter has no supplier, and demanding one is what made somebody
      * invent a business for a member of the public.
      */
-    const named = watchCreateSchema.safeParse(intake({ sourceKind: 'RETAIL', sellerName: 'Daniel Buckley' }))
+    const named = watchCreateSchema.safeParse(intake({ sourceKind: 'RETAIL', sellerFirstName: 'Daniel', sellerLastName: 'Buckley' }))
     expect(named.success).toBe(true)
 
     const picked = watchCreateSchema.safeParse(intake({ sourceKind: 'RETAIL', sellerCustomerId: 'cus_1' }))
@@ -41,7 +41,7 @@ describe('where a watch was bought', () => {
     const neither = watchCreateSchema.safeParse(intake({ sourceKind: 'RETAIL' }))
     expect(neither.success).toBe(false)
     if (!neither.success) {
-      expect(neither.error.issues.some((i) => i.path.includes('sellerName'))).toBe(true)
+      expect(neither.error.issues.some((i) => i.path.includes('sellerLastName'))).toBe(true)
     }
   })
 
@@ -88,12 +88,12 @@ describe('what the form actually submits', () => {
      * reject every counter purchase.
      */
     const parsed = watchCreateSchema.safeParse(
-      asForm({ sourceKind: 'RETAIL', sellerCustomerId: '', sellerName: 'Daniel Buckley' }),
+      asForm({ sourceKind: 'RETAIL', sellerCustomerId: '', sellerFirstName: 'Daniel', sellerLastName: 'Buckley' }),
     )
     expect(parsed.success).toBe(true)
     if (parsed.success) {
       expect(parsed.data.sourceKind).toBe('RETAIL')
-      expect(parsed.data.sellerName).toBe('Daniel Buckley')
+      expect(parsed.data.sellerLastName).toBe('Buckley')
     }
   })
 
@@ -105,7 +105,7 @@ describe('what the form actually submits', () => {
 
   it('still catches a retail form with nobody named', () => {
     const parsed = watchCreateSchema.safeParse(
-      asForm({ sourceKind: 'RETAIL', sellerCustomerId: '', sellerName: '' }),
+      asForm({ sourceKind: 'RETAIL', sellerCustomerId: '', sellerFirstName: '', sellerLastName: '' }),
     )
     expect(parsed.success).toBe(false)
   })
@@ -145,8 +145,46 @@ describe('keeping the two lists apart', () => {
   it('leaves private sellers out of the supplier dropdown', () => {
     // Offering them is what filled the list with customers in the first
     // place: the only way to record a counter purchase was to invent one.
-    const page = read('src/app/(app)/inventory/new/page.tsx')
-    expect(page).toContain("ne(suppliers.entityType, 'PRIVATE_SELLER')")
+    const service = read('src/server/services/trade-source.ts')
+    expect(service).toContain("ne(suppliers.entityType, 'PRIVATE_SELLER')")
+  })
+
+  it('serves both forms from the one pair of lists', () => {
+    /*
+     * The regression this exists to stop, because it already happened.
+     *
+     * The queries lived in the intake page and nowhere else. The edit
+     * page renders the same form, so it showed the same "bought from"
+     * choice over an empty customer list and a supplier list that still
+     * included private sellers — the choice worked on one screen and was
+     * decoration on the other. Alex found it before any test did.
+     */
+    for (const page of [
+      'src/app/(app)/inventory/new/page.tsx',
+      'src/app/(app)/inventory/[id]/edit/page.tsx',
+    ]) {
+      const source = read(page)
+      expect(source).toContain('tradeSuppliers()')
+      expect(source).toContain('pickableCustomers()')
+      expect(source).toContain('customers={customerRows}')
+    }
+  })
+
+  it('lets a watch be corrected into having come from a person', () => {
+    /*
+     * The edit form offered the choice and the update ignored it: it
+     * wrote whatever was in the supplier box, which on the retail path is
+     * empty. Stock entered wrongly could not be put right.
+     *
+     * Guarded both ways — the retail path must resolve, and every other
+     * caller (inline cells, bulk edits, the importer) sends no
+     * `sourceKind` and must not have its supplier touched.
+     */
+    const service = read('src/server/services/watch-service.ts')
+    const update = service.slice(service.indexOf('export async function updateWatch'))
+    expect(update).toContain("input.sourceKind === 'RETAIL'")
+    expect(update).toContain('if (source) patch.supplierId = source.supplierId')
+    expect(update).toContain('else if (input.supplierId) patch.supplierId = input.supplierId')
   })
 
   it('sends a purchase from an individual down the same road', () => {
@@ -176,7 +214,10 @@ describe('keeping the two lists apart', () => {
     // The supplier row stays exactly where it is, because watches point
     // at it. Only what the book says about it changes.
     const service = read('src/server/services/trade-source.ts')
-    const marker = service.slice(service.indexOf('export async function markPrivateSellers'))
+    const marker = service.slice(
+      service.indexOf('export async function markPrivateSellers'),
+      service.indexOf('The two lists the intake and edit forms offer'),
+    )
     expect(marker).not.toContain('delete')
     expect(marker).not.toContain('watches')
     expect(marker).toContain("entityType: 'PRIVATE_SELLER'")
