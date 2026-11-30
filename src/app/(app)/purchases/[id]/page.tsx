@@ -1,0 +1,157 @@
+import type { Metadata } from 'next'
+import Link from 'next/link'
+import { notFound } from 'next/navigation'
+import { and, eq, isNull } from 'drizzle-orm'
+import { requireCapability } from '@/server/auth/session'
+import { db } from '@/server/db/client'
+import { customers, supplierDocuments, watchPurchases, watches } from '@/server/db/schema'
+import { PageHeader } from '@/components/layout/PageHeader'
+import { Card, CardBody, CardHeader, LinkButton } from '@/components/ui'
+import { PAYMENT_METHOD_LABELS, type CurrencyCode, type PaymentMethod } from '@/lib/enums'
+import { formatCurrency } from '@/lib/currency'
+import { describeWatch, invoiceDate } from '@/lib/purchase-invoice'
+
+export const metadata: Metadata = { title: 'Purchase' }
+export const dynamic = 'force-dynamic'
+
+/**
+ * One purchase, and the document that came out of it.
+ *
+ * The page a dealer opens with the seller still standing there, so the
+ * invoice link is the first thing on it and everything else is there to be
+ * checked against the watch on the counter.
+ */
+export default async function PurchasePage({ params }: { params: { id: string } }) {
+  await requireCapability('watch:read')
+
+  const [purchase] = await db.select({
+    id: watchPurchases.id,
+    invoiceNo: watchPurchases.invoiceNo,
+    invoiceDate: watchPurchases.invoiceDate,
+    amount: watchPurchases.amount,
+    currency: watchPurchases.currency,
+    paymentMethod: watchPurchases.paymentMethod,
+    bankAccountName: watchPurchases.bankAccountName,
+    bankIban: watchPurchases.bankIban,
+    notes: watchPurchases.notes,
+    customerId: watchPurchases.customerId,
+    firstName: customers.firstName,
+    lastName: customers.lastName,
+    addressLine1: customers.addressLine1,
+    city: customers.city,
+    country: customers.country,
+    phone: customers.phone,
+    email: customers.email,
+    watchId: watches.id,
+    stockNo: watches.stockNo,
+    model: watches.model,
+    serial: watches.serial,
+  })
+    .from(watchPurchases)
+    .innerJoin(customers, eq(customers.id, watchPurchases.customerId))
+    .innerJoin(watches, eq(watches.id, watchPurchases.watchId))
+    .where(and(eq(watchPurchases.id, params.id), isNull(watchPurchases.deletedAt)))
+    .limit(1)
+
+  if (!purchase) notFound()
+
+  /*
+   * Whether there is an ID to go behind the invoice.
+   *
+   * Counted rather than fetched: this page has no business pulling several
+   * megabytes of somebody's passport through it to decide whether to print
+   * one sentence.
+   */
+  const documents = await db.select({ id: supplierDocuments.id })
+    .from(supplierDocuments)
+    .where(and(
+      eq(supplierDocuments.customerId, purchase.customerId),
+      isNull(supplierDocuments.deletedAt),
+    ))
+
+  const seller = `${purchase.firstName ?? ''} ${purchase.lastName ?? ''}`.trim()
+
+  return (
+    <>
+      <PageHeader
+        title={`Invoice ${purchase.invoiceNo}`}
+        description={`Bought from ${seller} on ${invoiceDate(purchase.invoiceDate)}.`}
+        actions={(
+          <LinkButton href={`/api/purchases/${purchase.id}/invoice`} target="_blank">
+            Open the invoice
+          </LinkButton>
+        )}
+      />
+
+      <div className="grid gap-4 lg:grid-cols-2">
+        <Card>
+          <CardHeader title="What was bought" />
+          <CardBody>
+            <dl className="flex flex-col gap-2 text-small">
+              <Row label="Watch" value={describeWatch({
+                brand: '', model: purchase.model, serial: purchase.serial,
+              })} />
+              <Row label="Stock number" value={(
+                <Link href={`/inventory?watch=${purchase.watchId}`} className="underline">
+                  {purchase.stockNo}
+                </Link>
+              )} />
+              <Row
+                label="Paid"
+                value={`${formatCurrency(purchase.amount, purchase.currency as CurrencyCode)}`}
+              />
+              <Row
+                label="How"
+                value={PAYMENT_METHOD_LABELS[purchase.paymentMethod as PaymentMethod]}
+              />
+              {purchase.bankAccountName && (
+                <Row label="To" value={`${purchase.bankAccountName}${purchase.bankIban ? ` · ${purchase.bankIban}` : ''}`} />
+              )}
+              <Row label="VAT" value="Secondhand margin scheme" />
+            </dl>
+          </CardBody>
+        </Card>
+
+        <Card>
+          <CardHeader title="Who sold it" />
+          <CardBody>
+            <dl className="flex flex-col gap-2 text-small">
+              <Row label="Name" value={(
+                <Link href={`/customers/${purchase.customerId}`} className="underline">{seller}</Link>
+              )} />
+              <Row
+                label="Address"
+                value={[purchase.addressLine1, purchase.city, purchase.country]
+                  .filter(Boolean).join(', ') || '—'}
+              />
+              <Row label="Phone" value={purchase.phone || '—'} />
+              <Row label="Email" value={purchase.email || '—'} />
+              <Row
+                label="Identification"
+                value={documents.length > 0
+                  ? `On file — goes out with the invoice`
+                  : 'Not on file — the invoice will go out without it'}
+              />
+            </dl>
+          </CardBody>
+        </Card>
+      </div>
+
+      {purchase.notes && (
+        <Card className="mt-4">
+          <CardHeader title="Notes" />
+          <CardBody><p className="text-small text-content-secondary">{purchase.notes}</p></CardBody>
+        </Card>
+      )}
+    </>
+  )
+}
+
+function Row({ label, value }: { label: string; value: React.ReactNode }) {
+  return (
+    <div className="flex flex-wrap items-baseline gap-x-3">
+      <dt className="w-28 shrink-0 text-caption text-content-secondary">{label}</dt>
+      <dd className="min-w-0 flex-1 text-content-primary">{value}</dd>
+    </div>
+  )
+}

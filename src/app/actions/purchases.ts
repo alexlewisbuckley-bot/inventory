@@ -1,0 +1,109 @@
+'use server'
+import { requireCapability } from '@/server/auth/session'
+import { rateLimit, LIMITS } from '@/server/auth/rate-limit'
+import {
+  listPurchases, recordPurchase, suggestInvoiceNo, type PurchaseInput,
+} from '@/server/services/purchase-service'
+import { ValidationError } from '@/lib/errors'
+import { logger } from '@/lib/logger'
+import type { CurrencyCode, PaymentMethod } from '@/lib/enums'
+
+/**
+ * Recording a watch bought from the person who owned it.
+ *
+ * One action, because it is one gesture: the seller, the watch, the money
+ * and the document are a single thing that either happened or did not.
+ * Splitting it into "create the customer, then the watch, then the
+ * invoice" would mean a half-finished purchase is a state the business can
+ * be left in, and the half that exists is always the wrong half.
+ */
+
+export interface PurchaseFormState {
+  ok: boolean
+  message?: string
+  fields?: Record<string, string>
+  /** Where to send them next: the invoice they now have to hand over. */
+  purchaseId?: string
+  stockNo?: number
+  invoiceNo?: string
+  customerId?: string
+}
+
+function text(form: FormData, key: string): string {
+  const value = form.get(key)
+  return typeof value === 'string' ? value.trim() : ''
+}
+
+export async function recordPurchaseAction(form: FormData): Promise<PurchaseFormState> {
+  // Buying stock is creating stock, so it is the same door.
+  const actor = await requireCapability('watch:create')
+  rateLimit({ key: `mutate:${actor.id}`, ...LIMITS.mutation })
+
+  /*
+   * The amount arrives as what somebody typed — "210,000" or "210000" —
+   * and is held in minor units like every other figure in the book. Done
+   * here rather than in the service so the service takes a number and can
+   * be tested with one.
+   */
+  const typed = text(form, 'amount').replace(/[^0-9.]/g, '')
+  const amount = Math.round(Number(typed || '0') * 100)
+
+  const dateText = text(form, 'invoiceDate')
+  const invoiceDate = dateText ? new Date(`${dateText}T00:00:00Z`) : new Date()
+
+  const input: PurchaseInput = {
+    invoiceNo: text(form, 'invoiceNo') || null,
+    invoiceDate,
+    customerId: text(form, 'customerId') || null,
+    firstName: text(form, 'firstName'),
+    lastName: text(form, 'lastName'),
+    email: text(form, 'email') || null,
+    phone: text(form, 'phone') || null,
+    addressLine1: text(form, 'addressLine1'),
+    addressLine2: text(form, 'addressLine2') || null,
+    city: text(form, 'city') || null,
+    country: text(form, 'country') || null,
+    brand: text(form, 'brand') || 'Unknown',
+    model: text(form, 'model'),
+    serial: text(form, 'serial') || null,
+    year: Number(text(form, 'year')) || null,
+    amount,
+    currency: (text(form, 'currency') || 'AED') as CurrencyCode,
+    paymentMethod: (text(form, 'paymentMethod') || 'CASH') as PaymentMethod,
+    bankAccountName: text(form, 'bankAccountName') || null,
+    bankName: text(form, 'bankName') || null,
+    bankAccountNumber: text(form, 'bankAccountNumber') || null,
+    bankIban: text(form, 'bankIban') || null,
+    bankSwift: text(form, 'bankSwift') || null,
+    notes: text(form, 'notes') || null,
+  }
+
+  try {
+    const result = await recordPurchase(input, actor)
+    return {
+      ok: true,
+      purchaseId: result.purchaseId,
+      stockNo: result.stockNo,
+      invoiceNo: result.invoiceNo,
+      customerId: result.customerId,
+      message: `Stock ${result.stockNo} is in, on invoice ${result.invoiceNo}.`,
+    }
+  } catch (error) {
+    if (error instanceof ValidationError) {
+      return { ok: false, message: error.message, fields: (error.details ?? {}) as Record<string, string> }
+    }
+    logger.error('purchase failed', { error: (error as Error).message, actorId: actor.id })
+    return { ok: false, message: 'The purchase could not be recorded. Nothing has been changed.' }
+  }
+}
+
+/** The number to put in the box before anybody types in it. */
+export async function suggestInvoiceNoAction(): Promise<string> {
+  await requireCapability('watch:create')
+  return suggestInvoiceNo()
+}
+
+export async function listPurchasesAction() {
+  await requireCapability('watch:read')
+  return listPurchases()
+}

@@ -149,6 +149,28 @@ export const VAT_SCHEME_LABELS: Record<VatScheme, string> = {
   REVERSE_CHARGE: 'Reverse charge',
 }
 
+/**
+ * How a private seller was paid for their watch.
+ *
+ * Three, because three is what the business actually does. USDT is a
+ * method here and nothing more: Alex was asked whether the wallet address
+ * should be captured and said to mark the method only, so this does not
+ * pretend to know where the money went — the wallet app does.
+ */
+export const PAYMENT_METHODS = ['CASH', 'BANK_TRANSFER', 'USDT'] as const
+export type PaymentMethod = (typeof PAYMENT_METHODS)[number]
+
+export const PAYMENT_METHOD_LABELS: Record<PaymentMethod, string> = {
+  CASH: 'Cash',
+  BANK_TRANSFER: 'Bank transfer',
+  USDT: 'USDT',
+}
+
+/** The one method that needs somewhere to send the money. */
+export function needsBankDetails(method: PaymentMethod): boolean {
+  return method === 'BANK_TRANSFER'
+}
+
 /** How an invoice was read. Recorded so a bad batch can be traced to its reader. */
 export const EXTRACTION_METHODS = ['RULES', 'AI', 'AI_RULES'] as const
 export type ExtractionMethod = (typeof EXTRACTION_METHODS)[number]
