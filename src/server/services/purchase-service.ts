@@ -459,7 +459,7 @@ export async function recordPurchase(input: PurchaseInput, actor: SessionUser): 
     })
   }
 
-  return withTransaction(async () => {
+  const result = await withTransaction(async () => {
     const watchId = newId('wch')
     const stockNo = await nextStockNo()
     await db.insert(watches).values({
@@ -521,6 +521,64 @@ export async function recordPurchase(input: PurchaseInput, actor: SessionUser): 
 
     return { purchaseId, watchId, stockNo, invoiceNo, customerId }
   })
+
+  /*
+   * And a copy in the sheet, which is the last thing and never a
+   * condition of anything.
+   *
+   * Outside the transaction on purpose. Inside it, a slow response from
+   * Google would hold a database transaction open across a network call
+   * to a third party, and a failure would roll back a purchase that had
+   * already happened — a dealer told their watch did not save, standing
+   * in front of the person who just handed it over.
+   *
+   * `appendPurchase` never throws and says so in its own comment; the
+   * await is here so the row is written before the page redirects, and a
+   * failure is a line in the log rather than anything the counter sees.
+   */
+  await copyToSheet(result, input, sellerName, brand.name, amountBase)
+  return result
+}
+
+/**
+ * The row the sheet gets, assembled where the purchase is known.
+ *
+ * Alex chose what goes in it: everything except the Emirates ID number
+ * and the home address. That choice is enforced by `sheetRow`, which has
+ * no column for either — this only has to hand over what it is asked for,
+ * and cannot leak a field the sheet has no slot for.
+ */
+async function copyToSheet(
+  result: PurchaseResult,
+  input: PurchaseInput,
+  sellerName: string,
+  brandName: string,
+  amountBase: number,
+): Promise<void> {
+  try {
+    const { appendPurchase } = await import('./google-sheets')
+    await appendPurchase({
+      invoiceNo: result.invoiceNo,
+      invoiceDate: input.invoiceDate,
+      sellerName,
+      sellerPhone: input.phone?.trim() || null,
+      sellerEmail: input.email?.trim() || null,
+      stockNo: result.stockNo,
+      brand: brandName,
+      reference: input.model.trim(),
+      serial: input.serial?.trim() || null,
+      amount: input.amount,
+      currency: input.currency,
+      amountBase,
+      paymentMethod: input.paymentMethod,
+      vatScheme: 'MARGIN',
+      recordedBy: null,
+    })
+  } catch (error) {
+    // Belt and braces: appendPurchase already swallows its own failures,
+    // and a purchase must not fail because the copy of it did.
+    logger.warn('sheet copy failed', { error: (error as Error).message })
+  }
 }
 
 export interface PurchaseRow {
