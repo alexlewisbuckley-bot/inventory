@@ -3,6 +3,7 @@ import Link from 'next/link'
 import { notFound } from 'next/navigation'
 import { and, eq, isNull } from 'drizzle-orm'
 import { requireCapability } from '@/server/auth/session'
+import { can } from '@/lib/permissions'
 import { db } from '@/server/db/client'
 import { customers, supplierDocuments, watchPurchases, watches } from '@/server/db/schema'
 import { PageHeader } from '@/components/layout/PageHeader'
@@ -10,6 +11,7 @@ import { Card, CardBody, CardHeader, LinkButton } from '@/components/ui'
 import { PAYMENT_METHOD_LABELS, type CurrencyCode, type PaymentMethod } from '@/lib/enums'
 import { formatCurrency } from '@/lib/currency'
 import { describeWatch, invoiceDate } from '@/lib/purchase-invoice'
+import { DeletePurchase } from '@/components/inventory/DeletePurchase'
 
 export const metadata: Metadata = { title: 'Purchase' }
 export const dynamic = 'force-dynamic'
@@ -22,7 +24,7 @@ export const dynamic = 'force-dynamic'
  * checked against the watch on the counter.
  */
 export default async function PurchasePage({ params }: { params: { id: string } }) {
-  await requireCapability('watch:read')
+  const user = await requireCapability('watch:read')
 
   const [purchase] = await db.select({
     id: watchPurchases.id,
@@ -77,9 +79,22 @@ export default async function PurchasePage({ params }: { params: { id: string } 
         title={`Invoice ${purchase.invoiceNo}`}
         description={`Bought from ${seller} on ${invoiceDate(purchase.invoiceDate)}.`}
         actions={(
-          <LinkButton href={`/api/purchases/${purchase.id}/invoice`} target="_blank">
-            Open the invoice
-          </LinkButton>
+          <div className="flex items-center gap-2">
+            {/*
+              The owner's alone. Drawn only for them, and asserted again on
+              the server — a button that is not drawn is not a check.
+            */}
+            {can(user.role, 'purchase:delete') && (
+              <DeletePurchase
+                id={purchase.id}
+                invoiceNo={purchase.invoiceNo}
+                stockNo={purchase.stockNo}
+              />
+            )}
+            <LinkButton href={`/api/purchases/${purchase.id}/invoice`} target="_blank">
+              Open the invoice
+            </LinkButton>
+          </div>
         )}
       />
 

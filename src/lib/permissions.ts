@@ -22,6 +22,16 @@ export const CAPABILITIES = [
    */
   'watch:amend',
   'sale:read', 'sale:create', 'sale:update', 'sale:delete',
+  /**
+   * Striking a retail purchase off the book.
+   *
+   * The owner's alone, and deliberately not folded into `watch:delete`,
+   * which managers hold. Deleting a purchase does not just remove a row:
+   * it takes back the watch it brought into stock and unmakes a document
+   * that was handed to a member of the public. That is a different act
+   * from tidying a duplicate off the stock list.
+   */
+  'purchase:delete',
   'supplier:read', 'supplier:manage',
   'location:read', 'location:manage',
   'owner:read', 'owner:manage',
@@ -225,6 +235,7 @@ const MANAGER: Capability[] = [
 
 const OWNER: Capability[] = [
   ...MANAGER, 'user:manage', 'settings:manage', 'watch:amend', 'trade:respond', 'overhead:manage',
+  'purchase:delete',
   'watch:broadcast',
   'buyback:write',
 ]

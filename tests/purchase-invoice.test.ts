@@ -256,3 +256,132 @@ describe('the brand on the document is the brand, not the seller', () => {
     expect(reader).not.toContain('brandName: suppliers.name')
   })
 })
+
+describe('a seller who has been here before', () => {
+  /*
+   * Alex: "It doesn't let you use the same email twice it should because
+   * it could be a repeat customer it should log against the same customer
+   * / update any details or create a new profile if they dont exist
+   * already."
+   *
+   * The first version went straight to `createCustomer`, which refuses a
+   * duplicate email — right for somebody typing a new contact into the
+   * CRM, and wrong here: a dealer buying a second watch from the same
+   * person was told their own customer already exists, with no way
+   * forward but to invent an email. The refusal was protecting against
+   * exactly the thing the feature is for.
+   *
+   * Guards on the source, because the behaviour lives in two database
+   * lookups and an update that a unit test cannot reach without a
+   * connection. What they pin is the ORDER and the non-destructiveness,
+   * which are the two things that would be wrong if this were rewritten
+   * carelessly.
+   */
+  const source = readFileSync(
+    join(process.cwd(), 'src/server/services/purchase-service.ts'), 'utf8',
+  )
+  const finder = source.slice(
+    source.indexOf('async function findSeller'),
+    source.indexOf('async function refreshSeller'),
+  )
+  const refresher = source.slice(
+    source.indexOf('async function refreshSeller'),
+    source.indexOf('async function sellerRecord'),
+  )
+
+  it('looks for them before writing a new record', () => {
+    const chooser = source.slice(
+      source.indexOf('async function sellerRecord'),
+      source.indexOf('What a purchase will not go through without'),
+    )
+    expect(chooser).toContain('const found = await findSeller(input)')
+    // Found means used, not refused.
+    expect(chooser).toMatch(/if \(found\) \{/)
+    expect(chooser).toContain('return found')
+  })
+
+  it('matches the Emirates ID before the email, because one is a person', () => {
+    /*
+     * An ID number is one person by construction. An email is one mailbox,
+     * which is usually one person and is sometimes a household or a company
+     * address two people share. Where the stronger identifier is present it
+     * decides.
+     */
+    expect(finder.indexOf('idNumber')).toBeLessThan(finder.indexOf('input.email'))
+  })
+
+  it('compares ID numbers on their digits, however each was typed', () => {
+    // Stored formatted. "784-1990-…" and "7841990…" are the same person.
+    expect(finder).toContain('idDigits(input.idNumber)')
+    expect(finder).toContain('regexp_replace')
+  })
+
+  it('never empties a field it was not asked about', () => {
+    /*
+     * The failure mode of the obvious implementation. A purchase form that
+     * does not ask for somebody's birthday must not erase their birthday,
+     * and writing the whole input over the record does exactly that for
+     * every field it has no box for. A blank means "not asked", not "no
+     * longer true".
+     */
+    expect(refresher).toMatch(/if \(!given \|\| given === \(current \?\? ''\)\) return/)
+    expect(refresher).toContain('if (Object.keys(patch).length === 0) return')
+  })
+
+  it('records that the document was seen again', () => {
+    // The difference between "checked in 2026" and "checked when we first
+    // met them in 2021".
+    expect(refresher).toContain('idCheckedAt')
+  })
+})
+
+describe('striking a purchase off', () => {
+  const source = readFileSync(
+    join(process.cwd(), 'src/server/services/purchase-service.ts'), 'utf8',
+  )
+  const remover = source.slice(
+    source.indexOf('export async function deletePurchase'),
+    source.indexOf('Everything the invoice document needs'),
+  )
+
+  it('takes the watch with it', () => {
+    /*
+     * The two are one event. A watch in stock with no purchase behind it
+     * is stock the business cannot prove it owns — as true of a purchase
+     * deleted out from under a watch as of one never written.
+     */
+    expect(remover).toContain('.update(watchPurchases)')
+    expect(remover).toContain('.update(watches)')
+    expect(remover).toContain('withTransaction')
+  })
+
+  it('is soft, because the seller is holding a copy', () => {
+    // "It never happened" is not something the database gets to say on
+    // its own about a document handed to a member of the public.
+    expect(remover).toContain('deletedAt: now')
+    expect(remover).not.toMatch(/\.delete\(watchPurchases\)/)
+  })
+
+  it('refuses once the watch has been sold', () => {
+    expect(remover).toContain("row.status === 'SOLD'")
+    expect(remover).toContain('.from(sales)')
+    expect(remover).toContain('Void the sale first')
+  })
+
+  it('is the owner’s alone', () => {
+    /*
+     * Not folded into `watch:delete`, which managers hold. Deleting a
+     * purchase unmakes a document somebody outside the business is
+     * holding, which is a different act from tidying the stock list.
+     */
+    const actions = readFileSync(join(process.cwd(), 'src/app/actions/purchases.ts'), 'utf8')
+    expect(actions).toContain("requireCapability('purchase:delete')")
+
+    const permissions = readFileSync(join(process.cwd(), 'src/lib/permissions.ts'), 'utf8')
+    const manager = permissions.slice(
+      permissions.indexOf('const MANAGER'), permissions.indexOf('const OWNER'),
+    )
+    expect(manager).not.toContain('purchase:delete')
+    expect(permissions.slice(permissions.indexOf('const OWNER'))).toContain('purchase:delete')
+  })
+})
