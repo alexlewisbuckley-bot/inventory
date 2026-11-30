@@ -25,6 +25,8 @@ export interface PurchaseFormState {
   fields?: Record<string, string>
   /** Where to send them next: the invoice they now have to hand over. */
   purchaseId?: string
+  /** So the form can file the photographs it is holding against it. */
+  watchId?: string
   stockNo?: number
   invoiceNo?: string
   customerId?: string
@@ -88,6 +90,7 @@ export async function recordPurchaseAction(form: FormData): Promise<PurchaseForm
     return {
       ok: true,
       purchaseId: result.purchaseId,
+      watchId: result.watchId,
       stockNo: result.stockNo,
       invoiceNo: result.invoiceNo,
       customerId: result.customerId,

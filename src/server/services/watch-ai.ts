@@ -37,9 +37,9 @@ import { recordUsage, spendingAllowed } from './ai-usage'
  * A timeout is not a failure here: the form is already on screen and still
  * works. It loses the head start, and says so.
  */
-const TIMEOUT_MS = 50_000
+export const TIMEOUT_MS = 50_000
 
-const MODEL = 'claude-opus-5-5'
+export const MODEL = 'claude-opus-5-5'
 
 /**
  * Higher than the invoice reader's `low`.
@@ -50,9 +50,9 @@ const MODEL = 'claude-opus-5-5'
  * point of this feature and a wrong one is worse than a blank, so this is
  * the place to spend the thinking.
  */
-const EFFORT = 'medium' as const
+export const EFFORT = 'medium' as const
 
-const IMAGE_TYPES = new Set(['image/png', 'image/jpeg', 'image/webp', 'image/gif'])
+export const IMAGE_TYPES = new Set(['image/png', 'image/jpeg', 'image/webp', 'image/gif'])
 
 /** How many images one reading will look at. */
 export const MAX_IMAGES = 6
@@ -159,7 +159,15 @@ export const WATCH_TOOL: Anthropic.Beta.BetaTool = {
   },
 }
 
-const SYSTEM = `You are reading photographs taken while booking a second-hand luxury watch into a dealer's stock book. Usually one picture of the watch and one of its warranty card. Either on its own is enough to be getting on with: a card alone still carries the reference, the serial and the date, which is most of a stock record, and the watch is often not to hand when the paperwork arrives.
+/**
+ * Shared with the purchase intake, which reads the same watch and card
+ * alongside the seller's identity document.
+ *
+ * Exported rather than copied, because the reasoning in here — transcribe
+ * character by character, never infer from the model, a gap beats an
+ * invention — is the valuable part and a second copy would drift from it.
+ */
+export const WATCH_SYSTEM = `You are reading photographs taken while booking a second-hand luxury watch into a dealer's stock book. Usually one picture of the watch and one of its warranty card. Either on its own is enough to be getting on with: a card alone still carries the reference, the serial and the date, which is most of a stock record, and the watch is often not to hand when the paperwork arrives.
 
 Record only what the photographs show.
 
@@ -286,7 +294,7 @@ export async function readWatchPhotos(
       // inside the same call rather than coming back empty-handed.
       betas: ['server-side-fallback-2026-07-01'],
       fallbacks: 'default',
-      system: SYSTEM,
+      system: WATCH_SYSTEM,
       tools: [WATCH_TOOL],
       messages: [{ role: 'user', content }],
     })
