@@ -4,6 +4,7 @@ import { describe, expect, it } from 'vitest'
 import {
   WITHHELD, sheetHeader, sheetRow, spreadsheetIdFrom, type SheetPurchase,
 } from '@/lib/purchase-sheet'
+import { signedAssertion } from '@/server/services/google-sheets'
 
 const purchase = (over: Partial<SheetPurchase> = {}): SheetPurchase => ({
   invoiceNo: '83',
@@ -175,5 +176,64 @@ describe('the copy never breaks the record', () => {
     // Most deployments will never set this up, and a log line per
     // purchase saying so would be noise.
     expect(sheets).toContain('if (!settings) return { sent: false, reason: null }')
+  })
+})
+
+describe('the token request this system actually signs', () => {
+  /*
+   * There are no service account credentials in development, so the
+   * exchange with Google cannot be exercised here. The half that is this
+   * system's own work can be: a throwaway key pair, a signature, and a
+   * verification against the public half.
+   *
+   * That is the difference between "it should sign correctly" and knowing
+   * it does — and it covers the mistakes that are actually likely, which
+   * are a malformed claim set and a signature over the wrong bytes.
+   */
+  const { generateKeyPairSync, createVerify } = require('node:crypto') as typeof import('node:crypto')
+  const { privateKey, publicKey } = generateKeyPairSync('rsa', {
+    modulusLength: 2048,
+    privateKeyEncoding: { type: 'pkcs8', format: 'pem' },
+    publicKeyEncoding: { type: 'spki', format: 'pem' },
+  })
+  const settings = { clientEmail: 'robot@example.iam.gserviceaccount.com', privateKey }
+  const decode = (part: string) =>
+    JSON.parse(Buffer.from(part.replace(/-/g, '+').replace(/_/g, '/'), 'base64').toString())
+
+  it('signs something Google can verify', () => {
+    const [header, claim, signature] = signedAssertion(settings, 1_700_000_000).split('.')
+    const verifier = createVerify('RSA-SHA256')
+    verifier.update(`${header}.${claim}`)
+    const raw = Buffer.from(signature!.replace(/-/g, '+').replace(/_/g, '/'), 'base64')
+    expect(verifier.verify(publicKey, raw)).toBe(true)
+  })
+
+  it('asks for the right thing, from the right account', () => {
+    const [header, claim] = signedAssertion(settings, 1_700_000_000).split('.')
+    expect(decode(header!)).toEqual({ alg: 'RS256', typ: 'JWT' })
+    const body = decode(claim!)
+    expect(body.iss).toBe('robot@example.iam.gserviceaccount.com')
+    expect(body.scope).toBe('https://www.googleapis.com/auth/spreadsheets')
+    // The audience must be the token endpoint itself, or Google refuses an
+    // otherwise perfect assertion with a message about the audience.
+    expect(body.aud).toBe('https://oauth2.googleapis.com/token')
+  })
+
+  it('does not hand over an assertion that has already expired', () => {
+    const body = decode(signedAssertion(settings, 1_700_000_000).split('.')[1]!)
+    expect(body.iat).toBe(1_700_000_000)
+    expect(body.exp).toBeGreaterThan(body.iat)
+    // Google's ceiling is an hour; anything longer is refused outright.
+    expect(body.exp - body.iat).toBeLessThanOrEqual(3600)
+  })
+
+  it('is base64url, not base64', () => {
+    // A "+" or a "/" in a JWT is a token Google rejects as malformed, and
+    // it only appears for some keys — so it is the kind of bug that works
+    // in testing and fails on a Tuesday.
+    const assertion = signedAssertion(settings, 1_700_000_000)
+    expect(assertion).not.toContain('+')
+    expect(assertion).not.toContain('/')
+    expect(assertion).not.toContain('=')
   })
 })

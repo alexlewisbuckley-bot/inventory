@@ -169,21 +169,39 @@ const base64url = (input: Buffer | string): string =>
  * class of bug — a stale token held across a key change — that is much
  * harder to see than an extra round trip.
  */
-async function accessToken(settings: StoredSettings): Promise<string> {
-  const now = Math.floor(Date.now() / 1000)
+/**
+ * The signed assertion, built apart from the request that spends it.
+ *
+ * Exported and pure so it can be checked without Google. There are no
+ * service account credentials in development, so the exchange itself
+ * cannot be exercised — but the half that is this system's own work can
+ * be: a throwaway key pair, a signature, and a verification against the
+ * public half. That is the difference between "it should sign correctly"
+ * and knowing it does.
+ */
+export function signedAssertion(
+  settings: Pick<StoredSettings, 'clientEmail' | 'privateKey'>,
+  now = Math.floor(Date.now() / 1000),
+): string {
   const header = base64url(JSON.stringify({ alg: 'RS256', typ: 'JWT' }))
   const claim = base64url(JSON.stringify({
     iss: settings.clientEmail,
     scope: SCOPE,
     aud: TOKEN_URL,
     iat: now,
+    // An hour, which is Google's maximum. The token is thrown away long
+    // before that; what matters is that it is not in the past by the time
+    // the request lands.
     exp: now + 3600,
   }))
 
   const signer = createSign('RSA-SHA256')
   signer.update(`${header}.${claim}`)
-  const signature = base64url(signer.sign(settings.privateKey))
-  const assertion = `${header}.${claim}.${signature}`
+  return `${header}.${claim}.${base64url(signer.sign(settings.privateKey))}`
+}
+
+async function accessToken(settings: StoredSettings): Promise<string> {
+  const assertion = signedAssertion(settings)
 
   const response = await fetch(TOKEN_URL, {
     method: 'POST',
