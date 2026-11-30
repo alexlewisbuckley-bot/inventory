@@ -1,7 +1,7 @@
 import { PDFDocument, StandardFonts, rgb, type PDFFont, type PDFPage } from 'pdf-lib'
 import {
-  DOCUMENT_TITLE, MARGIN_SCHEME_LINE, bankLines, describeWatch,
-  invoiceDate, invoiceMoney, paymentLine, type InvoiceData,
+  DOCUMENT_TITLE, bankLines, describeWatch, invoiceDate, invoiceMoney, paymentLine, vatLine,
+  type InvoiceData,
 } from '@/lib/purchase-invoice'
 
 /**
@@ -107,6 +107,17 @@ function sellerBlock(pen: Pen, data: InvoiceData): void {
     draw(pen, line, { size: 12, centred: true })
     down(pen, 16)
   }
+  /*
+   * A company is identified by its licence, not by a person's document.
+   *
+   * Printed under the address because that is where a trade invoice
+   * carries it, and because a purchase from a business has to be
+   * attributable to that business years later.
+   */
+  for (const line of [data.tradeLicence, data.taxNumber].filter(Boolean)) {
+    draw(pen, line as string, { size: 11, centred: true })
+    down(pen, 15)
+  }
   down(pen, 14)
   draw(pen, DOCUMENT_TITLE, { size: 8.5, font: pen.bold, centred: true, underline: true })
   down(pen, 30)
@@ -130,16 +141,29 @@ function body(pen: Pen, data: InvoiceData): void {
   draw(pen, 'DESCRIPTION', { size: 11, font: pen.bold, underline: true })
   down(pen, 30)
 
-  draw(pen, describeWatch(data), { size: 11 })
-  draw(pen, invoiceMoney(data.amount, data.currency), { x: AMOUNT_X, size: 11 })
-  down(pen, 46)
+  /*
+   * One line per watch, which is what the block was always shaped for.
+   *
+   * The attached invoice has a DESCRIPTION heading with a Net Amount
+   * under it — a layout that has been able to carry several lines all
+   * along. The first version printed one and called it the design.
+   */
+  for (const line of data.lines) {
+    draw(pen, describeWatch(line), { size: 11 })
+    draw(pen, invoiceMoney(line.amount, data.currency), { x: AMOUNT_X, size: 11 })
+    down(pen, 22)
+  }
+  down(pen, 24)
 
   draw(pen, 'Net Amount:', { size: 11 })
   draw(pen, invoiceMoney(data.amount, data.currency), { x: AMOUNT_X * 0.72, size: 11 })
   down(pen, 34)
 
-  draw(pen, MARGIN_SCHEME_LINE, { size: 11 })
-  down(pen, 34)
+  const vat = vatLine(data.vatScheme)
+  if (vat) {
+    draw(pen, vat, { size: 11 })
+    down(pen, 34)
+  }
 
   const paid = paymentLine(data.paymentMethod)
   if (paid) {

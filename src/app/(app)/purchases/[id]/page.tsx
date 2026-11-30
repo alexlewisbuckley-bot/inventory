@@ -1,14 +1,19 @@
 import type { Metadata } from 'next'
 import Link from 'next/link'
 import { notFound } from 'next/navigation'
-import { and, eq, isNull } from 'drizzle-orm'
+import { and, asc, eq, isNull } from 'drizzle-orm'
 import { requireCapability } from '@/server/auth/session'
 import { can } from '@/lib/permissions'
 import { db } from '@/server/db/client'
-import { customers, supplierDocuments, watchPurchases, watches } from '@/server/db/schema'
+import {
+  customers, supplierDocuments, watchPurchaseLines, watchPurchases, watches,
+} from '@/server/db/schema'
 import { PageHeader } from '@/components/layout/PageHeader'
 import { Card, CardBody, CardHeader, LinkButton } from '@/components/ui'
-import { PAYMENT_METHOD_LABELS, type CurrencyCode, type PaymentMethod } from '@/lib/enums'
+import {
+  PAYMENT_METHOD_LABELS, VAT_SCHEME_LABELS,
+  type CurrencyCode, type PaymentMethod, type VatScheme,
+} from '@/lib/enums'
 import { formatCurrency } from '@/lib/currency'
 import { describeWatch, invoiceDate } from '@/lib/purchase-invoice'
 import { DeletePurchase } from '@/components/inventory/DeletePurchase'
@@ -36,6 +41,13 @@ export default async function PurchasePage({ params }: { params: { id: string } 
     bankAccountName: watchPurchases.bankAccountName,
     bankIban: watchPurchases.bankIban,
     notes: watchPurchases.notes,
+    sellerKind: watchPurchases.sellerKind,
+    companyName: watchPurchases.companyName,
+    tradeLicence: watchPurchases.tradeLicence,
+    taxNumber: watchPurchases.taxNumber,
+    selfBilled: watchPurchases.selfBilled,
+    supplierInvoiceNo: watchPurchases.supplierInvoiceNo,
+    vatScheme: watchPurchases.vatScheme,
     customerId: watchPurchases.customerId,
     firstName: customers.firstName,
     lastName: customers.lastName,
@@ -44,18 +56,26 @@ export default async function PurchasePage({ params }: { params: { id: string } 
     country: customers.country,
     phone: customers.phone,
     email: customers.email,
-    watchId: watches.id,
-    stockNo: watches.stockNo,
-    model: watches.model,
-    serial: watches.serial,
   })
     .from(watchPurchases)
     .innerJoin(customers, eq(customers.id, watchPurchases.customerId))
-    .innerJoin(watches, eq(watches.id, watchPurchases.watchId))
     .where(and(eq(watchPurchases.id, params.id), isNull(watchPurchases.deletedAt)))
     .limit(1)
 
   if (!purchase) notFound()
+
+  // The watches it covers, in the order the invoice lists them.
+  const lines = await db.select({
+    watchId: watchPurchaseLines.watchId,
+    stockNo: watches.stockNo,
+    model: watches.model,
+    serial: watches.serial,
+    amount: watchPurchaseLines.amount,
+  })
+    .from(watchPurchaseLines)
+    .innerJoin(watches, eq(watches.id, watchPurchaseLines.watchId))
+    .where(eq(watchPurchaseLines.purchaseId, params.id))
+    .orderBy(asc(watchPurchaseLines.sortOrder))
 
   /*
    * Whether there is an ID to go behind the invoice.
@@ -71,13 +91,17 @@ export default async function PurchasePage({ params }: { params: { id: string } 
       isNull(supplierDocuments.deletedAt),
     ))
 
-  const seller = `${purchase.firstName ?? ''} ${purchase.lastName ?? ''}`.trim()
+  const person = `${purchase.firstName ?? ''} ${purchase.lastName ?? ''}`.trim()
+  const seller = purchase.sellerKind === 'COMPANY'
+    ? (purchase.companyName?.trim() || person)
+    : person
 
   return (
     <>
       <PageHeader
-        title={`Invoice ${purchase.invoiceNo}`}
-        description={`Bought from ${seller} on ${invoiceDate(purchase.invoiceDate)}.`}
+        title={purchase.invoiceNo ? `Invoice ${purchase.invoiceNo}` : 'Purchase'}
+        description={`${lines.length === 1 ? 'A watch' : `${lines.length} watches`}`
+          + ` bought from ${seller} on ${invoiceDate(purchase.invoiceDate)}.`}
         actions={(
           <div className="flex items-center gap-2">
             {/*
@@ -88,12 +112,14 @@ export default async function PurchasePage({ params }: { params: { id: string } 
               <DeletePurchase
                 id={purchase.id}
                 invoiceNo={purchase.invoiceNo}
-                stockNo={purchase.stockNo}
+                stockNo={lines[0]?.stockNo ?? 0}
               />
             )}
-            <LinkButton href={`/api/purchases/${purchase.id}/invoice`} target="_blank">
-              Open the invoice
-            </LinkButton>
+            {purchase.selfBilled && (
+              <LinkButton href={`/api/purchases/${purchase.id}/invoice`} target="_blank">
+                Open the invoice
+              </LinkButton>
+            )}
           </div>
         )}
       />
@@ -103,16 +129,21 @@ export default async function PurchasePage({ params }: { params: { id: string } 
           <CardHeader title="What was bought" />
           <CardBody>
             <dl className="flex flex-col gap-2 text-small">
-              <Row label="Watch" value={describeWatch({
-                brand: '', model: purchase.model, serial: purchase.serial,
-              })} />
-              <Row label="Stock number" value={(
-                <Link href={`/inventory?watch=${purchase.watchId}`} className="underline">
-                  {purchase.stockNo}
-                </Link>
-              )} />
+              {lines.map((line) => (
+                <Row
+                  key={line.watchId}
+                  label={`Stock ${line.stockNo}`}
+                  value={(
+                    <Link href={`/inventory?watch=${line.watchId}`} className="underline">
+                      {describeWatch({ brand: '', model: line.model, serial: line.serial })}
+                      {' · '}
+                      {formatCurrency(line.amount, purchase.currency as CurrencyCode)}
+                    </Link>
+                  )}
+                />
+              ))}
               <Row
-                label="Paid"
+                label={lines.length > 1 ? 'Total paid' : 'Paid'}
                 value={`${formatCurrency(purchase.amount, purchase.currency as CurrencyCode)}`}
               />
               <Row
@@ -122,7 +153,13 @@ export default async function PurchasePage({ params }: { params: { id: string } 
               {purchase.bankAccountName && (
                 <Row label="To" value={`${purchase.bankAccountName}${purchase.bankIban ? ` · ${purchase.bankIban}` : ''}`} />
               )}
-              <Row label="VAT" value="Secondhand margin scheme" />
+              <Row label="VAT" value={VAT_SCHEME_LABELS[purchase.vatScheme as VatScheme]} />
+              <Row
+                label="Invoice"
+                value={purchase.selfBilled
+                  ? 'Self-billed — we wrote it'
+                  : `Theirs${purchase.supplierInvoiceNo ? ` · ${purchase.supplierInvoiceNo}` : ''}`}
+              />
             </dl>
           </CardBody>
         </Card>

@@ -2,12 +2,15 @@
 import { requireCapability } from '@/server/auth/session'
 import { rateLimit, LIMITS } from '@/server/auth/rate-limit'
 import {
-  deletePurchase, listPurchases, recordPurchase, suggestInvoiceNo, type PurchaseInput,
+  deletePurchase, listPurchases, recordPurchase, suggestInvoiceNo,
+  type PurchaseInput, type PurchaseWatchInput,
 } from '@/server/services/purchase-service'
 import { revalidatePath } from 'next/cache'
 import { ValidationError } from '@/lib/errors'
 import { logger } from '@/lib/logger'
-import type { CurrencyCode, IdDocumentKind, PaymentMethod } from '@/lib/enums'
+import type {
+  CurrencyCode, IdDocumentKind, PaymentMethod, SellerKind, VatScheme,
+} from '@/lib/enums'
 
 /**
  * Recording a watch bought from the person who owned it.
@@ -25,9 +28,9 @@ export interface PurchaseFormState {
   fields?: Record<string, string>
   /** Where to send them next: the invoice they now have to hand over. */
   purchaseId?: string
-  /** So the form can file the photographs it is holding against it. */
-  watchId?: string
-  stockNo?: number
+  /** So the form can file the photographs it is holding against them. */
+  watchIds?: string[]
+  stockNos?: number[]
   invoiceNo?: string
   customerId?: string
 }
@@ -48,8 +51,26 @@ export async function recordPurchaseAction(form: FormData): Promise<PurchaseForm
    * here rather than in the service so the service takes a number and can
    * be tested with one.
    */
-  const typed = text(form, 'amount').replace(/[^0-9.]/g, '')
-  const amount = Math.round(Number(typed || '0') * 100)
+  /*
+   * The watches, as the form sends them: one indexed group per row.
+   *
+   * Read until a row is missing rather than trusting a count field, so a
+   * form that drops a row mid-submit loses that row and not the three
+   * after it.
+   */
+  const watches: PurchaseWatchInput[] = []
+  for (let index = 0; index < 40; index += 1) {
+    const model = text(form, `watches[${index}].model`)
+    const rawAmount = text(form, `watches[${index}].amount`)
+    if (!model && !rawAmount) continue
+    watches.push({
+      brand: text(form, `watches[${index}].brand`) || 'Unknown',
+      model,
+      serial: text(form, `watches[${index}].serial`) || null,
+      year: Number(text(form, `watches[${index}].year`)) || null,
+      amount: Math.round(Number(rawAmount.replace(/[^0-9.]/g, '') || '0') * 100),
+    })
+  }
 
   const dateText = text(form, 'invoiceDate')
   const invoiceDate = dateText ? new Date(`${dateText}T00:00:00Z`) : new Date()
@@ -70,11 +91,14 @@ export async function recordPurchaseAction(form: FormData): Promise<PurchaseForm
     idNumber: text(form, 'idNumber') || null,
     idExpiresOn: text(form, 'idExpiresOn') || null,
     idIssuer: text(form, 'idIssuer') || null,
-    brand: text(form, 'brand') || 'Unknown',
-    model: text(form, 'model'),
-    serial: text(form, 'serial') || null,
-    year: Number(text(form, 'year')) || null,
-    amount,
+    sellerKind: (text(form, 'sellerKind') || 'INDIVIDUAL') as SellerKind,
+    companyName: text(form, 'companyName') || null,
+    tradeLicence: text(form, 'tradeLicence') || null,
+    taxNumber: text(form, 'taxNumber') || null,
+    selfBilled: text(form, 'selfBilled') !== 'false',
+    supplierInvoiceNo: text(form, 'supplierInvoiceNo') || null,
+    vatScheme: (text(form, 'vatScheme') || 'MARGIN') as VatScheme,
+    watches,
     currency: (text(form, 'currency') || 'AED') as CurrencyCode,
     paymentMethod: (text(form, 'paymentMethod') || 'CASH') as PaymentMethod,
     bankAccountName: text(form, 'bankAccountName') || null,
@@ -90,11 +114,14 @@ export async function recordPurchaseAction(form: FormData): Promise<PurchaseForm
     return {
       ok: true,
       purchaseId: result.purchaseId,
-      watchId: result.watchId,
-      stockNo: result.stockNo,
+      watchIds: result.watchIds,
+      stockNos: result.stockNos,
       invoiceNo: result.invoiceNo,
       customerId: result.customerId,
-      message: `Stock ${result.stockNo} is in, on invoice ${result.invoiceNo}.`,
+      message: result.stockNos.length === 1
+        ? `Stock ${result.stockNos[0]} is in${result.invoiceNo ? `, on invoice ${result.invoiceNo}` : ''}.`
+        : `Stock ${result.stockNos.join(', ')} are in`
+          + `${result.invoiceNo ? `, on invoice ${result.invoiceNo}` : ''}.`,
     }
   } catch (error) {
     if (error instanceof ValidationError) {

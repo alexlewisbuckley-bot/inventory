@@ -1,11 +1,10 @@
 'use client'
 import { useEffect, useMemo, useState } from 'react'
 import { useRouter } from 'next/navigation'
-import { BadgeCheck, CircleAlert, FileText, Loader2 } from 'lucide-react'
+import { BadgeCheck, CircleAlert, FileText, Loader2, Plus, Trash2 } from 'lucide-react'
 import {
   Button, ComboSelect, SegmentedField, SelectField, TextField, TextareaField, useToast,
 } from '@/components/ui'
-import { MoneyField } from '@/components/ui/MoneyField'
 import { IdDocumentUpload, uploadIdDocument } from '@/components/crm/IdDocumentUpload'
 import { PurchaseIntake, type HeldFile } from './PurchaseIntake'
 import type { SellerReading } from '@/lib/purchase-reading'
@@ -15,8 +14,10 @@ import {
   EMIRATES, HOME_COUNTRY, HOME_EMIRATE, emiratesIdProblem, formatEmiratesId, isValidEmiratesId,
 } from '@/lib/emirates-id'
 import {
-  ID_DOCUMENT_KINDS, ID_DOCUMENT_KIND_LABELS, PAYMENT_METHOD_LABELS, needsBankDetails,
-  type CurrencyCode, type IdDocumentKind, type PaymentMethod,
+  ID_DOCUMENT_KINDS, ID_DOCUMENT_KIND_LABELS, PAYMENT_METHOD_LABELS,
+  CURRENCIES, SELLER_KINDS, SELLER_KIND_LABELS, VAT_SCHEMES, VAT_SCHEME_LABELS,
+  needsBankDetails,
+  type CurrencyCode, type IdDocumentKind, type PaymentMethod, type SellerKind, type VatScheme,
 } from '@/lib/enums'
 import { formatCurrency } from '@/lib/currency'
 import { cn } from '@/lib/cn'
@@ -43,6 +44,23 @@ import { cn } from '@/lib/cn'
  * conversation to be had.
  */
 
+/** One watch being bought, while it is still being typed. */
+interface WatchRow {
+  /** Stable across re-renders, so removing row two does not retype row three. */
+  key: string
+  brand: string
+  model: string
+  serial: string
+  year: string
+  amount: string
+}
+
+let rowCounter = 0
+function blankRow(): WatchRow {
+  rowCounter += 1
+  return { key: `row-${rowCounter}`, brand: 'Rolex', model: '', serial: '', year: '', amount: '' }
+}
+
 export interface PurchaseFormProps {
   /** Every brand the book already knows, so nobody retypes "Rolex". */
   brands: Array<{ id: string; name: string }>
@@ -56,9 +74,24 @@ export function PurchaseForm({ brands }: PurchaseFormProps) {
 
   const [method, setMethod] = useState<PaymentMethod>('CASH')
   const [currency, setCurrency] = useState<CurrencyCode>('AED')
-  const [amount, setAmount] = useState('')
   const [invoiceNo, setInvoiceNo] = useState('')
   const [brand, setBrand] = useState('Rolex')
+
+  const [sellerKind, setSellerKind] = useState<SellerKind>('INDIVIDUAL')
+  const [selfBilled, setSelfBilled] = useState(true)
+  const [vatScheme, setVatScheme] = useState<VatScheme>('MARGIN')
+
+  /*
+   * The watches, as rows.
+   *
+   * Alex: "if we're buying multiple watches not just 1", and a price per
+   * watch rather than a total split — two watches on one invoice are
+   * rarely worth the same, and a divided cost is an invented figure that
+   * then follows each of them through every margin the business reports.
+   */
+  const [rows, setRows] = useState<WatchRow[]>([blankRow()])
+  const setRow = (index: number, patch: Partial<WatchRow>) =>
+    setRows((current) => current.map((row, i) => (i === index ? { ...row, ...patch } : row)))
 
   const [idFile, setIdFile] = useState<File | null>(null)
   const [idKind, setIdKind] = useState<IdDocumentKind>('EMIRATES_ID')
@@ -120,7 +153,22 @@ export function PurchaseForm({ brands }: PurchaseFormProps) {
     setFromPhoto(filled)
   }
 
-  const emiratesId = idKind === 'EMIRATES_ID'
+  const company = sellerKind === 'COMPANY'
+  const emiratesId = !company && idKind === 'EMIRATES_ID'
+
+  /*
+   * The scheme follows the kind until somebody says otherwise.
+   *
+   * A private individual cannot charge VAT, so margin is the only honest
+   * answer; a registered company usually can. Changed rather than forced,
+   * because Alex asked to pick — this only moves the starting point.
+   */
+  function chooseSeller(kind: SellerKind) {
+    setSellerKind(kind)
+    setVatScheme(kind === 'COMPANY' ? 'STANDARD' : 'MARGIN')
+    // A company usually sends its own invoice; a person has none to send.
+    setSelfBilled(kind !== 'COMPANY')
+  }
 
   /*
    * What the number says about itself, as it is typed.
@@ -163,11 +211,20 @@ export function PurchaseForm({ brands }: PurchaseFormProps) {
         failure here must not undo a purchase that happened.
        */
       const forTheWatch = photos.filter((photo) => photo.kind !== 'DOCUMENT')
-      if (forTheWatch.length > 0 && state.watchId) {
+      /*
+       * Against the first watch on the purchase.
+       *
+       * A photograph cannot say which of three watches it is of, and
+       * guessing would scatter one watch's pictures across three records.
+       * The first is where somebody will look for them, and moving one
+       * afterwards is a drag in the gallery.
+       */
+      const firstWatch = state.watchIds?.[0]
+      if (forTheWatch.length > 0 && firstWatch) {
         for (const photo of forTheWatch) {
           const body = new FormData()
           body.set('file', photo.file)
-          body.set('watchId', state.watchId)
+          body.set('watchId', firstWatch)
           body.set('kind', photo.kind)
           await fetch('/api/images/upload', { method: 'POST', body }).catch(() => null)
         }
@@ -192,7 +249,10 @@ export function PurchaseForm({ brands }: PurchaseFormProps) {
         }
       }
 
-      toast.success(`Stock ${state.stockNo} is in`, state.message)
+      toast.success(
+        state.stockNos?.length === 1 ? `Stock ${state.stockNos[0]} is in` : 'They are in',
+        state.message,
+      )
       router.push(`/purchases/${state.purchaseId}`)
       router.refresh()
     } finally {
@@ -201,7 +261,17 @@ export function PurchaseForm({ brands }: PurchaseFormProps) {
   }
 
   const transfer = needsBankDetails(method)
-  const payable = Number(amount.replace(/[^0-9.]/g, '')) || 0
+  /*
+   * What the whole purchase comes to, added here as the form adds it.
+   *
+   * The server adds the same lines again rather than trusting this
+   * number — a total posted from a browser is a figure anybody can
+   * change, and the one that matters is the one the lines come to.
+   */
+  const payable = rows.reduce(
+    (sum, row) => sum + Math.round((Number(row.amount.replace(/[^0-9.]/g, '')) || 0) * 100),
+    0,
+  )
 
   return (
     <form action={submit} className="flex flex-col gap-8 pb-28 lg:pb-8">
@@ -229,10 +299,33 @@ export function PurchaseForm({ brands }: PurchaseFormProps) {
         to type what they are holding before the screen has acknowledged
         they are holding anything.
       */}
+      <Section title="Who you are buying from">
+        <SegmentedField
+          name="sellerKind"
+          value={sellerKind}
+          onChange={chooseSeller}
+          options={SELLER_KINDS.map((kind) => ({ value: kind, label: SELLER_KIND_LABELS[kind] }))}
+        />
+      </Section>
+
       <Section
-        title="Identification"
-        hint="Goes out with the invoice as one PDF."
+        title={company ? 'The company' : 'Identification'}
+        hint={company ? undefined : 'Goes out with the invoice as one PDF.'}
       >
+        {company ? (
+          <div className="grid gap-4 sm:grid-cols-2">
+            <TextField
+              name="companyName"
+              label="Company name"
+              required
+              error={fields.companyName}
+              className="sm:col-span-2"
+            />
+            <TextField name="tradeLicence" label="Trade licence no." />
+            <TextField name="taxNumber" label="TRN" hint="If they are registered for VAT." />
+          </div>
+        ) : (
+        <>
         <div className="grid gap-4 sm:grid-cols-2">
           <SelectField
             label="Document"
@@ -311,9 +404,16 @@ export function PurchaseForm({ brands }: PurchaseFormProps) {
             JPEG, PNG or PDF go inside the invoice. A HEIC off an iPhone cannot.
           </p>
         </div>
+        </>
+        )}
       </Section>
 
-      <Section title="Who you are buying from" hint="The invoice is made out to them.">
+      <Section
+        title={company ? 'Who signs for them' : 'Their details'}
+        hint={company
+          ? 'The person you are dealing with, and where to send the money.'
+          : 'The invoice is made out to them.'}
+      >
         <div className="grid gap-4 sm:grid-cols-2">
           <TextField name="firstName"
             value={read.firstName ?? ''}
@@ -347,47 +447,117 @@ export function PurchaseForm({ brands }: PurchaseFormProps) {
         </div>
       </Section>
 
-      <Section title="The watch">
-        <div className="grid gap-4 sm:grid-cols-2">
-          <ComboSelect
-            name="brand"
-            label="Brand"
-            value={brand}
-            onChange={setBrand}
-            options={brands.map((row) => ({ value: row.name, label: row.name }))}
-            placeholder="Choose a brand"
-          />
-          <TextField name="model"
-            value={read.model ?? ''}
-            onChange={(event) => set('model', event.target.value)}
-            hint={photoHint('model')} label="Reference" required error={fields.model} placeholder="126710BLRO" />
-          <TextField
-            name="serial"
-            value={read.serial ?? ''}
-            onChange={(event) => set('serial', event.target.value)}
-            hint={photoHint('serial', 'What makes the invoice about this watch rather than this model.')}
-            label="Serial number"
-          />
-          <TextField name="year"
-            value={read.year ?? ''}
-            onChange={(event) => set('year', event.target.value)}
-            hint={photoHint('year')} label="Year" inputMode="numeric" />
+      <Section
+        title={rows.length === 1 ? 'The watch' : `The watches (${rows.length})`}
+        hint="Each one priced on its own."
+      >
+        <div className="flex flex-col gap-4">
+          {rows.map((row, index) => (
+            <div
+              key={row.key}
+              className="grid gap-4 rounded-md border border-line-subtle p-3 sm:grid-cols-2"
+            >
+              <div className="flex items-center justify-between sm:col-span-2">
+                <p className="text-caption font-semibold text-content-secondary">
+                  Watch {index + 1}
+                </p>
+                {rows.length > 1 && (
+                  <button
+                    type="button"
+                    onClick={() => setRows((current) => current.filter((_, i) => i !== index))}
+                    className="inline-flex items-center gap-1 text-caption text-content-secondary hover:text-content-primary"
+                  >
+                    <Trash2 className="size-3.5" aria-hidden />
+                    Remove
+                  </button>
+                )}
+              </div>
+
+              <ComboSelect
+                name={`watches[${index}].brand`}
+                label="Brand"
+                value={row.brand}
+                onChange={(value) => setRow(index, { brand: value })}
+                options={brands.map((brand) => ({ value: brand.name, label: brand.name }))}
+                placeholder="Choose a brand"
+              />
+              <TextField
+                name={`watches[${index}].model`}
+                label="Reference"
+                required
+                value={row.model}
+                onChange={(event) => setRow(index, { model: event.target.value })}
+                placeholder="126710BLRO"
+                hint={index === 0 ? photoHint('model') : undefined}
+              />
+              <TextField
+                name={`watches[${index}].serial`}
+                label="Serial number"
+                value={row.serial}
+                onChange={(event) => setRow(index, { serial: event.target.value })}
+                hint={index === 0 ? photoHint('serial') : undefined}
+              />
+              <div className="grid grid-cols-2 gap-4">
+                <TextField
+                  name={`watches[${index}].year`}
+                  label="Year"
+                  inputMode="numeric"
+                  value={row.year}
+                  onChange={(event) => setRow(index, { year: event.target.value })}
+                />
+                <TextField
+                  name={`watches[${index}].amount`}
+                  label="Price"
+                  required
+                  inputMode="decimal"
+                  value={row.amount}
+                  onChange={(event) => setRow(index, { amount: event.target.value })}
+                />
+              </div>
+            </div>
+          ))}
+
+          <div>
+            <Button
+              type="button"
+              variant="ghost"
+              onClick={() => setRows((current) => [...current, blankRow()])}
+            >
+              <Plus className="size-4" aria-hidden />
+              Another watch
+            </Button>
+          </div>
         </div>
       </Section>
 
       <Section title="What you are paying">
         <div className="flex flex-col gap-4">
-          <MoneyField
-            label="Purchase amount"
-            amountName="amount"
-            currencyName="currency"
-            amount={amount}
-            currency={currency}
-            onAmountChange={setAmount}
-            onCurrencyChange={setCurrency}
-            required
-            error={fields.amount}
-          />
+          {/*
+            The total is the lines, added up.
+
+            There was a box here asking for one amount, left over from
+            when a purchase was one watch. With a price against each
+            watch it is a second, contradictable answer to a question
+            already answered — and the version that disagreed would be
+            the one on the invoice.
+          */}
+          <div className="grid gap-4 sm:grid-cols-2">
+            <SelectField
+              name="currency"
+              label="Currency"
+              value={currency}
+              onChange={(event) => setCurrency(event.target.value as CurrencyCode)}
+              options={CURRENCIES.map((code) => ({ value: code, label: code }))}
+            />
+            <div className="flex flex-col justify-end">
+              <p className="text-caption text-content-secondary">
+                {rows.length === 1 ? 'Total' : `Total of ${rows.length} watches`}
+              </p>
+              <p className="text-body font-bold tabular-nums text-content-primary">
+                {payable > 0 ? formatCurrency(payable, currency) : '—'}
+              </p>
+            </div>
+          </div>
 
           <SegmentedField
             name="paymentMethod"
@@ -419,7 +589,48 @@ export function PurchaseForm({ brands }: PurchaseFormProps) {
       </Section>
 
       <Section title="The invoice">
-        <div className="grid grid-cols-2 gap-4">
+        <div className="mb-4 grid gap-4 sm:grid-cols-2">
+          <SelectField
+            name="vatScheme"
+            label="VAT treatment"
+            value={vatScheme}
+            onChange={(event) => setVatScheme(event.target.value as VatScheme)}
+            options={VAT_SCHEMES.map((scheme) => ({
+              value: scheme, label: VAT_SCHEME_LABELS[scheme],
+            }))}
+            hint="Printed on the face of the invoice."
+          />
+          {/*
+            Who wrote the document.
+
+            A person has nothing to invoice us on, so we self-bill. A
+            company usually sends its own, and issuing a second one for
+            the same transaction is how a purchase gets counted twice.
+          */}
+          <SelectField
+            name="selfBilled"
+            label="The invoice is"
+            value={selfBilled ? 'true' : 'false'}
+            onChange={(event) => setSelfBilled(event.target.value === 'true')}
+            options={[
+              { value: 'true', label: 'Ours — we self-bill them' },
+              { value: 'false', label: 'Theirs — they invoiced us' },
+            ]}
+          />
+        </div>
+
+        {!selfBilled && (
+          <TextField
+            name="supplierInvoiceNo"
+            label="Their invoice number"
+            required
+            error={fields.supplierInvoiceNo}
+            hint="Quoted, not issued — our own sequence is untouched."
+            className="mb-4"
+          />
+        )}
+
+        <div className={cn('grid grid-cols-2 gap-4', !selfBilled && 'hidden')}>
           <TextField
             name="invoiceNo"
             label="Invoice number"
@@ -456,7 +667,7 @@ export function PurchaseForm({ brands }: PurchaseFormProps) {
         <div className="min-w-0 flex-1 lg:flex-none">
           <p className="text-caption text-content-secondary">Paying</p>
           <p className="truncate text-body font-bold tabular-nums text-content-primary">
-            {payable > 0 ? formatCurrency(Math.round(payable * 100), currency) : '—'}
+            {payable > 0 ? formatCurrency(payable, currency) : '—'}
           </p>
         </div>
         <Button type="submit" disabled={saving} className="shrink-0">

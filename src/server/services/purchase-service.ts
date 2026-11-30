@@ -1,7 +1,8 @@
-import { and, desc, eq, isNull, sql } from 'drizzle-orm'
+import { and, asc, desc, eq, inArray, isNull, sql } from 'drizzle-orm'
 import { db, withTransaction } from '../db/client'
 import {
-  brands, customers, locations, owners, sales, suppliers, watchPurchases, watches,
+  brands, customers, locations, owners, sales, suppliers,
+  watchPurchaseLines, watchPurchases, watches,
 } from '../db/schema'
 import { recordAudit } from './audit'
 import { createCustomer } from './crm-service'
@@ -12,7 +13,8 @@ import { nextStockNo } from '../repositories/watch-repository'
 import { nextInvoiceNo, numericPart } from '@/lib/purchase-numbering'
 import { emiratesIdProblem, formatEmiratesId, idDigits } from '@/lib/emirates-id'
 import {
-  needsBankDetails, type CurrencyCode, type IdDocumentKind, type PaymentMethod,
+  needsBankDetails,
+  type CurrencyCode, type IdDocumentKind, type PaymentMethod, type SellerKind, type VatScheme,
 } from '@/lib/enums'
 import { newId } from '@/lib/ids'
 import { NotFoundError, ValidationError } from '@/lib/errors'
@@ -80,13 +82,43 @@ export interface PurchaseInput {
   idExpiresOn?: string | null
   idIssuer?: string | null
 
-  /** The watch, in the words the invoice will print. */
-  brand: string
-  model: string
-  serial?: string | null
-  year?: number | null
+  /*
+   * A company, which is a different transaction rather than a different
+   * spelling of one.
+   *
+   * It has a trade licence instead of an Emirates ID, usually sends its
+   * own invoice, and may charge VAT that is recoverable — which the
+   * margin-scheme wording on a self-billed invoice would contradict.
+   */
+  sellerKind: SellerKind
+  companyName?: string | null
+  tradeLicence?: string | null
+  taxNumber?: string | null
 
-  amount: number
+  /**
+   * Whether we write the invoice.
+   *
+   * False when the company sends its own: issuing a second document for
+   * one transaction is how a purchase ends up counted twice.
+   */
+  selfBilled: boolean
+  /** Their number, quoted rather than issued, when the document is theirs. */
+  supplierInvoiceNo?: string | null
+
+  /**
+   * How this purchase is treated for VAT.
+   *
+   * A deliberate choice rather than always MARGIN. Alex: "Depends, let me
+   * pick." A watch from a private individual carries no reclaimable input
+   * VAT; one from a registered company may, and a document saying margin
+   * scheme over a recoverable amount is wrong in the direction that costs
+   * money.
+   */
+  vatScheme: VatScheme
+
+  /** The watches, each with what it cost. At least one. */
+  watches: PurchaseWatchInput[]
+
   currency: CurrencyCode
   paymentMethod: PaymentMethod
   bankAccountName?: string | null
@@ -97,12 +129,28 @@ export interface PurchaseInput {
   notes?: string | null
 }
 
+/** One watch on a purchase, in the words the invoice will print. */
+export interface PurchaseWatchInput {
+  brand: string
+  model: string
+  serial?: string | null
+  year?: number | null
+  /** What this one cost, in minor units of the purchase's currency. */
+  amount: number
+}
+
 export interface PurchaseResult {
   purchaseId: string
-  watchId: string
-  stockNo: number
+  /** One per watch, in the order they were given. */
+  watchIds: string[]
+  stockNos: number[]
   invoiceNo: string
   customerId: string
+}
+
+/** What the whole purchase came to, which is the sum of its lines. */
+export function totalOf(watches: readonly { amount: number }[]): number {
+  return watches.reduce((sum, watch) => sum + (watch.amount || 0), 0)
 }
 
 /**
@@ -347,28 +395,62 @@ async function sellerRecord(input: PurchaseInput, actor: SessionUser): Promise<s
  * scattered down the function that does the work.
  */
 export function refusalFor(input: PurchaseInput): { message: string; fields: Record<string, string> } | null {
-  if (input.amount <= 0) {
+  if (input.watches.length === 0) {
     return {
-      message: 'A purchase has to be for more than nothing.',
-      fields: { amount: 'Enter what you paid for it.' },
+      message: 'A purchase is of at least one watch.',
+      fields: { watches: 'Add the watch you are buying.' },
     }
   }
-  if (!input.customerId && !(input.firstName.trim() && input.lastName.trim())) {
+  /*
+   * Every line, not just the total.
+   *
+   * One watch on a three-watch invoice entered as nothing would pass a
+   * check on the total and then carry a cost of zero into every margin
+   * it ever appears in — a watch that looks like pure profit forever.
+   */
+  if (input.watches.some((watch) => !(watch.amount > 0))) {
+    return {
+      message: 'Every watch on a purchase needs a price.',
+      fields: { watches: 'One of them has no price on it.' },
+    }
+  }
+  if (input.watches.some((watch) => !watch.model.trim())) {
+    return {
+      message: 'The invoice describes each watch, so each needs a reference.',
+      fields: { watches: 'One of them has no reference.' },
+    }
+  }
+  if (input.sellerKind === 'COMPANY') {
+    if (!input.customerId && !input.companyName?.trim()) {
+      return {
+        message: 'A company purchase is made out to the company.',
+        fields: { companyName: 'Enter the company’s name.' },
+      }
+    }
+  } else if (!input.customerId && !(input.firstName.trim() && input.lastName.trim())) {
     return {
       message: 'A self-billing invoice is made out to a named person.',
       fields: { lastName: 'Enter the seller’s name.' },
     }
   }
-  if (!input.customerId && !input.addressLine1.trim()) {
+
+  /*
+   * The address is on the document, so it is needed when we write the
+   * document — and not otherwise. A company invoicing us has put its own
+   * address on its own invoice, and demanding it again is asking for
+   * something nobody needs.
+   */
+  if (input.selfBilled && !input.customerId && !input.addressLine1.trim()) {
     return {
       message: 'The invoice prints the seller’s address, so it needs one.',
-      fields: { addressLine1: 'Enter where they live.' },
+      fields: { addressLine1: 'Enter their address.' },
     }
   }
-  if (!input.model.trim()) {
+
+  if (!input.selfBilled && !input.supplierInvoiceNo?.trim()) {
     return {
-      message: 'The invoice describes the watch, so it needs one.',
-      fields: { model: 'Enter the reference.' },
+      message: 'If they invoiced you, the purchase needs their invoice number.',
+      fields: { supplierInvoiceNo: 'Enter the number on their invoice.' },
     }
   }
   /*
@@ -407,7 +489,7 @@ export function refusalFor(input: PurchaseInput): { message: string; fields: Rec
     }
   }
 
-  if (input.invoiceNo?.trim() && numericPart(input.invoiceNo) === null) {
+  if (input.selfBilled && input.invoiceNo?.trim() && numericPart(input.invoiceNo) === null) {
     return {
       message: 'An invoice number needs a number in it, so the next one can follow it.',
       fields: { invoiceNo: 'Use a number, or leave it blank for the next in sequence.' },
@@ -428,72 +510,90 @@ export async function recordPurchase(input: PurchaseInput, actor: SessionUser): 
   if (refusal) throw new ValidationError(refusal.message, refusal.fields)
 
   const rates = await getRateTable()
-  const { base: amountBase, fxRate } = inBase(input.amount, input.currency, rates)
+  const total = totalOf(input.watches)
+  const { base: amountBase, fxRate } = inBase(total, input.currency, rates)
   const { ownerId, locationId } = await houseStock()
 
   const customerId = await sellerRecord(input, actor)
 
+  /*
+   * What to call them on the document and in the stock book.
+   *
+   * A company trades under its name; a person has two. The stock book's
+   * supplier is whichever of those it is, because "where this watch came
+   * from" is answered by the trading name, not by whoever signed.
+   */
   const [seller] = await db.select({
-    firstName: customers.firstName, lastName: customers.lastName,
+    firstName: customers.firstName, lastName: customers.lastName, company: customers.company,
   }).from(customers).where(eq(customers.id, customerId)).limit(1)
-  const sellerName = `${seller?.firstName ?? ''} ${seller?.lastName ?? ''}`.trim()
-    || `${input.firstName} ${input.lastName}`.trim()
+
+  const sellerName = input.sellerKind === 'COMPANY'
+    ? (seller?.company?.trim() || input.companyName?.trim() || 'Unnamed company')
+    : (`${seller?.firstName ?? ''} ${seller?.lastName ?? ''}`.trim()
+      || `${input.firstName} ${input.lastName}`.trim())
 
   const supplier = await createOrFindSupplier(sellerName, actor)
-  const brand = await createOrFindBrand(input.brand.trim() || 'Unknown', actor)
-  const invoiceNo = input.invoiceNo?.trim() || await suggestInvoiceNo()
 
   /*
-   * Spelled out rather than left to the unique index alone, because the
-   * index raises a constraint violation and this raises a sentence. The
-   * index is still what makes it true under a race; this is what makes it
-   * readable the other ninety-nine times.
+   * Our sequence is ours only when the document is.
+   *
+   * A purchase the company invoiced carries their number, quoted, and
+   * takes none of ours — otherwise every such purchase would consume a
+   * number from a sequence that is supposed to count documents we wrote.
    */
-  const [clash] = await db.select({ id: watchPurchases.id })
-    .from(watchPurchases)
-    .where(and(eq(watchPurchases.invoiceNo, invoiceNo), isNull(watchPurchases.deletedAt)))
-    .limit(1)
-  if (clash) {
-    throw new ValidationError(`Invoice ${invoiceNo} has already been issued.`, {
-      invoiceNo: 'Use a number that has not been used.',
-    })
+  const invoiceNo = input.selfBilled
+    ? (input.invoiceNo?.trim() || await suggestInvoiceNo())
+    : (input.supplierInvoiceNo?.trim() ?? '')
+
+  if (input.selfBilled) {
+    /*
+     * Spelled out rather than left to the unique index alone, because the
+     * index raises a constraint violation and this raises a sentence.
+     */
+    const [clash] = await db.select({ id: watchPurchases.id })
+      .from(watchPurchases)
+      .where(and(
+        eq(watchPurchases.invoiceNo, invoiceNo),
+        eq(watchPurchases.selfBilled, true),
+        isNull(watchPurchases.deletedAt),
+      ))
+      .limit(1)
+    if (clash) {
+      throw new ValidationError(`Invoice ${invoiceNo} has already been issued.`, {
+        invoiceNo: 'Use a number that has not been used.',
+      })
+    }
   }
 
   const result = await withTransaction(async () => {
-    const watchId = newId('wch')
-    const stockNo = await nextStockNo()
-    await db.insert(watches).values({
-      id: watchId,
-      stockNo,
-      brandId: brand.id,
-      model: input.model.trim(),
-      serial: input.serial?.trim() || null,
-      year: input.year ?? null,
-      supplierId: supplier.id,
-      ownerId,
-      locationId,
-      purchaseDate: input.invoiceDate,
-      purchaseAmount: input.amount,
-      purchaseCurrency: input.currency,
-      purchaseFxRate: fxRate,
-      purchasePriceGbp: amountBase,
-      status: 'IN_STOCK',
-      // A watch bought from a private individual carries no reclaimable
-      // input VAT, and the invoice says so on its face.
-      vatScheme: 'MARGIN',
-      createdById: actor.id,
-      notes: `Bought from ${sellerName} on self-billing invoice ${invoiceNo}.`,
-    })
-
     const purchaseId = newId('pur')
+    const watchIds: string[] = []
+    const stockNos: number[] = []
+
+    /*
+     * The purchase first, then the watches that hang off it.
+     *
+     * Not a stylistic ordering: `watch_purchase_lines.purchase_id` is a
+     * foreign key, Postgres checks it on the statement rather than at
+     * commit, and inserting a line before its purchase exists fails
+     * outright. Writing the lines first typechecked perfectly and died
+     * on contact with a database — which is why this was found by
+     * calling the service for real and could not have been found by
+     * reading it.
+     */
     await db.insert(watchPurchases).values({
       id: purchaseId,
       invoiceNo,
       invoiceDate: input.invoiceDate,
       customerId,
       supplierId: supplier.id,
-      watchId,
-      amount: input.amount,
+      sellerKind: input.sellerKind,
+      companyName: input.companyName?.trim() || null,
+      tradeLicence: input.tradeLicence?.trim() || null,
+      taxNumber: input.taxNumber?.trim() || null,
+      selfBilled: input.selfBilled,
+      supplierInvoiceNo: input.supplierInvoiceNo?.trim() || null,
+      amount: total,
       currency: input.currency,
       fxRate,
       amountBase,
@@ -505,21 +605,76 @@ export async function recordPurchase(input: PurchaseInput, actor: SessionUser): 
       bankAccountNumber: needsBankDetails(input.paymentMethod) ? input.bankAccountNumber?.trim() || null : null,
       bankIban: needsBankDetails(input.paymentMethod) ? input.bankIban?.trim() || null : null,
       bankSwift: needsBankDetails(input.paymentMethod) ? input.bankSwift?.trim() || null : null,
-      vatScheme: 'MARGIN',
+      vatScheme: input.vatScheme,
       notes: input.notes?.trim() || null,
       createdById: actor.id,
     })
 
+
+    for (const [index, line] of input.watches.entries()) {
+      const brand = await createOrFindBrand(line.brand.trim() || 'Unknown', actor)
+      const { base: lineBase } = inBase(line.amount, input.currency, rates)
+      const watchId = newId('wch')
+      const stockNo = await nextStockNo()
+
+      await db.insert(watches).values({
+        id: watchId,
+        stockNo,
+        brandId: brand.id,
+        model: line.model.trim(),
+        serial: line.serial?.trim() || null,
+        year: line.year ?? null,
+        supplierId: supplier.id,
+        ownerId,
+        locationId,
+        purchaseDate: input.invoiceDate,
+        /*
+         * This watch's own price, not a share of the total.
+         *
+         * Two watches on one invoice are rarely worth the same, and a
+         * cost divided evenly is an invented figure that then follows
+         * each of them through every margin the business reports.
+         */
+        purchaseAmount: line.amount,
+        purchaseCurrency: input.currency,
+        purchaseFxRate: fxRate,
+        purchasePriceGbp: lineBase,
+        status: 'IN_STOCK',
+        // Whatever the purchase is treated as, the watch carries it: the
+        // scheme travels with the watch, and the two must never disagree.
+        vatScheme: input.vatScheme,
+        createdById: actor.id,
+        notes: input.selfBilled
+          ? `Bought from ${sellerName} on self-billing invoice ${invoiceNo}.`
+          : `Bought from ${sellerName} on their invoice ${invoiceNo || '(no number)'}.`,
+      })
+
+      watchIds.push(watchId)
+      stockNos.push(stockNo)
+
+      await db.insert(watchPurchaseLines).values({
+        id: newId('wpl'),
+        purchaseId,
+        watchId,
+        amount: line.amount,
+        amountBase: lineBase,
+        sortOrder: index,
+      })
+    }
+
     await recordAudit({
-      entityType: 'Watch', entityId: watchId, action: 'CREATE', actorId: actor.id,
-      summary: `Stock ${stockNo} bought from ${sellerName} on invoice ${invoiceNo}`,
+      entityType: 'Watch', entityId: watchIds[0]!, action: 'CREATE', actorId: actor.id,
+      summary: stockNos.length === 1
+        ? `Stock ${stockNos[0]} bought from ${sellerName} on invoice ${invoiceNo || '(no number)'}`
+        : `${stockNos.length} watches bought from ${sellerName} on invoice ${invoiceNo || '(no number)'}`
+          + ` (stock ${stockNos.join(', ')})`,
     })
 
     logger.info('retail purchase recorded', {
-      purchaseId, watchId, stockNo, invoiceNo, actorId: actor.id,
+      purchaseId, watches: watchIds.length, invoiceNo, actorId: actor.id,
     })
 
-    return { purchaseId, watchId, stockNo, invoiceNo, customerId }
+    return { purchaseId, watchIds, stockNos, invoiceNo, customerId }
   })
 
   /*
@@ -536,44 +691,52 @@ export async function recordPurchase(input: PurchaseInput, actor: SessionUser): 
    * await is here so the row is written before the page redirects, and a
    * failure is a line in the log rather than anything the counter sees.
    */
-  await copyToSheet(result, input, sellerName, brand.name, amountBase)
+  await copyToSheet(result, input, sellerName, rates)
   return result
 }
 
 /**
- * The row the sheet gets, assembled where the purchase is known.
+ * The rows the sheet gets, assembled where the purchase is known.
  *
- * Alex chose what goes in it: everything except the Emirates ID number
- * and the home address. That choice is enforced by `sheetRow`, which has
- * no column for either — this only has to hand over what it is asked for,
- * and cannot leak a field the sheet has no slot for.
+ * One row per watch, not per purchase. A spreadsheet is a thing people
+ * sort and total, and a three-watch invoice on one line would hide two
+ * of the watches from every filter in it — the stock number, the
+ * reference and the serial are exactly what somebody searches a sheet
+ * for. The invoice number repeats down the rows, which is how a ledger
+ * has always shown one document covering several items.
+ *
+ * What the row does NOT carry is enforced by `sheetRow`, which has no
+ * column for it. This only hands over what it is asked for.
  */
 async function copyToSheet(
   result: PurchaseResult,
   input: PurchaseInput,
   sellerName: string,
-  brandName: string,
-  amountBase: number,
+  rates: Awaited<ReturnType<typeof getRateTable>>,
 ): Promise<void> {
   try {
     const { appendPurchase } = await import('./google-sheets')
-    await appendPurchase({
-      invoiceNo: result.invoiceNo,
-      invoiceDate: input.invoiceDate,
-      sellerName,
-      sellerPhone: input.phone?.trim() || null,
-      sellerEmail: input.email?.trim() || null,
-      stockNo: result.stockNo,
-      brand: brandName,
-      reference: input.model.trim(),
-      serial: input.serial?.trim() || null,
-      amount: input.amount,
-      currency: input.currency,
-      amountBase,
-      paymentMethod: input.paymentMethod,
-      vatScheme: 'MARGIN',
-      recordedBy: null,
-    })
+    for (const [index, line] of input.watches.entries()) {
+      const stockNo = result.stockNos[index]
+      if (stockNo === undefined) continue
+      await appendPurchase({
+        invoiceNo: result.invoiceNo || '(theirs)',
+        invoiceDate: input.invoiceDate,
+        sellerName,
+        sellerPhone: input.phone?.trim() || null,
+        sellerEmail: input.email?.trim() || null,
+        stockNo,
+        brand: line.brand.trim() || null,
+        reference: line.model.trim(),
+        serial: line.serial?.trim() || null,
+        amount: line.amount,
+        currency: input.currency,
+        amountBase: inBase(line.amount, input.currency, rates).base,
+        paymentMethod: input.paymentMethod,
+        vatScheme: input.vatScheme,
+        recordedBy: null,
+      })
+    }
   } catch (error) {
     // Belt and braces: appendPurchase already swallows its own failures,
     // and a purchase must not fail because the copy of it did.
@@ -586,8 +749,9 @@ export interface PurchaseRow {
   invoiceNo: string
   invoiceDate: Date
   sellerName: string
-  stockNo: number
-  model: string
+  /** How many watches it covers, and their stock numbers. */
+  watches: number
+  stockNos: number[]
   amount: number
   currency: string
   amountBase: number
@@ -602,8 +766,6 @@ export async function listPurchases(limit = 100): Promise<PurchaseRow[]> {
     invoiceDate: watchPurchases.invoiceDate,
     firstName: customers.firstName,
     lastName: customers.lastName,
-    stockNo: watches.stockNo,
-    model: watches.model,
     amount: watchPurchases.amount,
     currency: watchPurchases.currency,
     amountBase: watchPurchases.amountBase,
@@ -611,18 +773,39 @@ export async function listPurchases(limit = 100): Promise<PurchaseRow[]> {
   })
     .from(watchPurchases)
     .innerJoin(customers, eq(customers.id, watchPurchases.customerId))
-    .innerJoin(watches, eq(watches.id, watchPurchases.watchId))
     .where(isNull(watchPurchases.deletedAt))
     .orderBy(desc(watchPurchases.invoiceDate))
     .limit(limit)
+
+  /*
+   * The stock numbers, in one query rather than one per purchase.
+   *
+   * A ledger of a hundred purchases would otherwise be a hundred and one
+   * round trips, which is the kind of thing that is invisible in
+   * development and obvious on a showroom connection.
+   */
+  const byPurchase = new Map<string, number[]>()
+  if (rows.length > 0) {
+    const lines = await db.select({
+      purchaseId: watchPurchaseLines.purchaseId,
+      stockNo: watches.stockNo,
+    })
+      .from(watchPurchaseLines)
+      .innerJoin(watches, eq(watches.id, watchPurchaseLines.watchId))
+      .where(inArray(watchPurchaseLines.purchaseId, rows.map((row) => row.id)))
+      .orderBy(asc(watchPurchaseLines.sortOrder))
+    for (const line of lines) {
+      byPurchase.set(line.purchaseId, [...(byPurchase.get(line.purchaseId) ?? []), line.stockNo])
+    }
+  }
 
   return rows.map((row) => ({
     id: row.id,
     invoiceNo: row.invoiceNo,
     invoiceDate: row.invoiceDate,
     sellerName: `${row.firstName ?? ''} ${row.lastName ?? ''}`.trim() || 'Unnamed seller',
-    stockNo: row.stockNo,
-    model: row.model,
+    watches: byPurchase.get(row.id)?.length ?? 0,
+    stockNos: byPurchase.get(row.id) ?? [],
     amount: row.amount,
     currency: row.currency,
     amountBase: row.amountBase,
@@ -654,33 +837,48 @@ export async function deletePurchase(id: string, actor: SessionUser): Promise<vo
   const [row] = await db.select({
     id: watchPurchases.id,
     invoiceNo: watchPurchases.invoiceNo,
-    watchId: watchPurchases.watchId,
-    stockNo: watches.stockNo,
-    status: watches.status,
   })
     .from(watchPurchases)
-    .innerJoin(watches, eq(watches.id, watchPurchases.watchId))
     .where(and(eq(watchPurchases.id, id), isNull(watchPurchases.deletedAt)))
     .limit(1)
 
   if (!row) throw new NotFoundError('Purchase')
 
-  if (row.status === 'SOLD' || row.status === 'SALE_AGREED') {
+  /*
+   * Every watch on it, because a purchase is now lines.
+   *
+   * All of them or none: taking two of three off the book would leave a
+   * purchase whose total no longer matches what it covers, which is a
+   * figure nobody can reconcile afterwards.
+   */
+  const lines = await db.select({
+    watchId: watchPurchaseLines.watchId,
+    stockNo: watches.stockNo,
+    status: watches.status,
+  })
+    .from(watchPurchaseLines)
+    .innerJoin(watches, eq(watches.id, watchPurchaseLines.watchId))
+    .where(eq(watchPurchaseLines.purchaseId, id))
+
+  const gone = lines.find((line) => line.status === 'SOLD' || line.status === 'SALE_AGREED')
+  if (gone) {
     throw new ValidationError(
-      `Stock ${row.stockNo} has already been sold, so this purchase cannot be removed.`,
+      `Stock ${gone.stockNo} has already been sold, so this purchase cannot be removed.`,
       { purchase: 'Void the sale first if this needs undoing.' },
     )
   }
 
-  const [sold] = await db.select({ id: sales.id })
-    .from(sales)
-    .where(and(eq(sales.watchId, row.watchId), isNull(sales.deletedAt), isNull(sales.voidedAt)))
-    .limit(1)
-  if (sold) {
-    throw new ValidationError(
-      `Stock ${row.stockNo} has a sale against it, so this purchase cannot be removed.`,
-      { purchase: 'Void the sale first if this needs undoing.' },
-    )
+  for (const line of lines) {
+    const [sold] = await db.select({ id: sales.id })
+      .from(sales)
+      .where(and(eq(sales.watchId, line.watchId), isNull(sales.deletedAt), isNull(sales.voidedAt)))
+      .limit(1)
+    if (sold) {
+      throw new ValidationError(
+        `Stock ${line.stockNo} has a sale against it, so this purchase cannot be removed.`,
+        { purchase: 'Void the sale first if this needs undoing.' },
+      )
+    }
   }
 
   const now = new Date()
@@ -688,22 +886,25 @@ export async function deletePurchase(id: string, actor: SessionUser): Promise<vo
     await db.update(watchPurchases)
       .set({ deletedAt: now, updatedAt: now })
       .where(eq(watchPurchases.id, id))
-    await db.update(watches)
-      .set({ deletedAt: now, updatedAt: now })
-      .where(eq(watches.id, row.watchId))
+    for (const line of lines) {
+      await db.update(watches)
+        .set({ deletedAt: now, updatedAt: now })
+        .where(eq(watches.id, line.watchId))
+    }
 
     await recordAudit({
-      entityType: 'Watch', entityId: row.watchId, action: 'DELETE', actorId: actor.id,
-      summary: `Stock ${row.stockNo} removed with purchase invoice ${row.invoiceNo}`,
+      entityType: 'Watch', entityId: lines[0]?.watchId ?? id, action: 'DELETE', actorId: actor.id,
+      summary: `Stock ${lines.map((line) => line.stockNo).join(', ')} removed`
+        + ` with purchase invoice ${row.invoiceNo || '(theirs)'}`,
     })
   })
 
   logger.info('retail purchase deleted', {
-    purchaseId: id, watchId: row.watchId, invoiceNo: row.invoiceNo, actorId: actor.id,
+    purchaseId: id, watches: lines.length, invoiceNo: row.invoiceNo, actorId: actor.id,
   })
 }
 
-/** Everything the invoice document needs, in one read. */
+/** Everything the invoice document needs, in two reads. */
 export async function purchaseForInvoice(id: string) {
   const [row] = await db.select({
     id: watchPurchases.id,
@@ -712,6 +913,12 @@ export async function purchaseForInvoice(id: string) {
     amount: watchPurchases.amount,
     currency: watchPurchases.currency,
     paymentMethod: watchPurchases.paymentMethod,
+    vatScheme: watchPurchases.vatScheme,
+    sellerKind: watchPurchases.sellerKind,
+    companyName: watchPurchases.companyName,
+    tradeLicence: watchPurchases.tradeLicence,
+    taxNumber: watchPurchases.taxNumber,
+    selfBilled: watchPurchases.selfBilled,
     bankAccountName: watchPurchases.bankAccountName,
     bankName: watchPurchases.bankName,
     bankAccountNumber: watchPurchases.bankAccountNumber,
@@ -724,26 +931,33 @@ export async function purchaseForInvoice(id: string) {
     addressLine2: customers.addressLine2,
     city: customers.city,
     country: customers.country,
-    model: watches.model,
-    serial: watches.serial,
-    /*
-     * The BRAND, off the watch — not the supplier, who is the seller.
-     *
-     * Joined from the wrong table first, and the invoice came out reading
-     * "Jordan Fairweather 126710BLRO SN: TEST0001". It typechecked, every
-     * test passed, and it was only visible by looking at the document: a
-     * supplier has a name and so does a brand, and here they are the same
-     * kind of string standing in the same place.
-     */
-    brandName: brands.name,
   })
     .from(watchPurchases)
     .innerJoin(customers, eq(customers.id, watchPurchases.customerId))
-    .innerJoin(watches, eq(watches.id, watchPurchases.watchId))
-    .innerJoin(brands, eq(brands.id, watches.brandId))
     .where(and(eq(watchPurchases.id, id), isNull(watchPurchases.deletedAt)))
     .limit(1)
 
   if (!row) throw new NotFoundError('Purchase')
-  return row
+
+  /*
+   * The lines, in the order they were listed.
+   *
+   * So a reissued invoice reads the same as the one the seller is
+   * holding — a document that reorders itself between printings is one
+   * nobody can check against their copy.
+   */
+  const lines = await db.select({
+    stockNo: watches.stockNo,
+    model: watches.model,
+    serial: watches.serial,
+    brandName: brands.name,
+    amount: watchPurchaseLines.amount,
+  })
+    .from(watchPurchaseLines)
+    .innerJoin(watches, eq(watches.id, watchPurchaseLines.watchId))
+    .innerJoin(brands, eq(brands.id, watches.brandId))
+    .where(eq(watchPurchaseLines.purchaseId, id))
+    .orderBy(asc(watchPurchaseLines.sortOrder))
+
+  return { ...row, lines }
 }

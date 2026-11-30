@@ -11,17 +11,28 @@ import { needsBankDetails, type PaymentMethod } from './enums'
  * break when a margin moves.
  */
 
+export interface InvoiceLine {
+  brand: string
+  model: string
+  serial?: string | null
+  /** What this one cost, in minor units. */
+  amount: number
+}
+
 export interface InvoiceData {
   invoiceNo: string
   invoiceDate: Date
   sellerName: string
   addressLines: string[]
-  /** The watch, as the attached invoice words it: brand, reference, serial. */
-  brand: string
-  model: string
-  serial?: string | null
-  /** Minor units, in `currency`. */
+  /** The watches, as the attached invoice words them: brand, reference, serial. */
+  lines: InvoiceLine[]
+  /** The total, in minor units of `currency`. The lines carry the parts. */
   amount: number
+  /** How the purchase is treated, which decides the line under the total. */
+  vatScheme: string
+  /** A company's licence and TRN, printed under its address. */
+  tradeLicence?: string | null
+  taxNumber?: string | null
   currency: string
   paymentMethod: PaymentMethod
   bankAccountName?: string | null
@@ -62,7 +73,7 @@ export function invoiceDate(date: Date): string {
  * of its value as evidence — so it is included whenever it is known and
  * the line simply reads shorter when it is not.
  */
-export function describeWatch(data: Pick<InvoiceData, 'brand' | 'model' | 'serial'>): string {
+export function describeWatch(data: Pick<InvoiceLine, 'brand' | 'model' | 'serial'>): string {
   const parts = [data.brand.trim(), data.model.trim()].filter(Boolean)
   const serial = data.serial?.trim()
   return serial ? `${parts.join(' ')} SN: ${serial}` : parts.join(' ')
@@ -107,6 +118,28 @@ export function paymentLine(method: PaymentMethod): string | null {
 
 /** The sentence that makes the VAT treatment explicit, as the attached one does. */
 export const MARGIN_SCHEME_LINE = 'Sold under the VAT secondhand margin scheme'
+
+/**
+ * What the document says about VAT, which is not always the margin scheme.
+ *
+ * Alex: "Depends, let me pick." A watch from a private individual carries
+ * no reclaimable input VAT and the attached invoice says so on its face.
+ * A registered company may charge VAT that is recoverable, and the margin
+ * wording over a recoverable amount is wrong in the direction that costs
+ * money — so the line follows the scheme rather than being printed
+ * regardless.
+ *
+ * Null where there is nothing to say: a zero-rated or reverse-charge
+ * purchase is stated by its own line, and an unknown scheme is better
+ * left blank than described wrongly.
+ */
+export function vatLine(scheme: string): string | null {
+  if (scheme === 'MARGIN') return MARGIN_SCHEME_LINE
+  if (scheme === 'STANDARD') return 'VAT charged at the standard rate'
+  if (scheme === 'ZERO_RATED') return 'Zero rated for VAT'
+  if (scheme === 'REVERSE_CHARGE') return 'Reverse charge applies'
+  return null
+}
 
 /** What the document is, in its own words. */
 export const DOCUMENT_TITLE = 'Self-Billing Invoice'
