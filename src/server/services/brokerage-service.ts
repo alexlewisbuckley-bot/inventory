@@ -238,7 +238,20 @@ export async function amendBrokerage(
 
   if (input.reference !== undefined) patch.reference = blankIsNull(input.reference)
   if (input.soldFor !== undefined) patch.soldFor = blankIsNull(input.soldFor)
-  if (input.soldTo !== undefined) patch.soldTo = blankIsNull(input.soldTo)
+  if (input.soldTo !== undefined) {
+    patch.soldTo = blankIsNull(input.soldTo)
+    /*
+     * Correcting who bought it files them too.
+     *
+     * The name was written as text and `customerId` left alone, so a
+     * commission showing "No customer" went on showing it after somebody
+     * had typed the buyer in. An existing link survives a blank, because
+     * clearing the name is not the same as saying they were nobody.
+     */
+    if (patch.soldTo) {
+      patch.customerId = await linkCustomer({ fullName: patch.soldTo, trade: true }, actor)
+    }
+  }
   if (input.paymentStatus !== undefined) patch.paymentStatus = input.paymentStatus
   if (input.brokeredOn !== undefined) patch.brokeredOn = input.brokeredOn
   if (input.notes !== undefined) patch.notes = blankIsNull(input.notes)

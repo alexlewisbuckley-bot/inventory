@@ -1,7 +1,7 @@
 import { and, asc, count, desc, eq, gte, inArray, isNull, like, lte, or, sql, type SQL } from 'drizzle-orm'
 import { db } from '../db/client'
 import { liveSale } from '../db/predicates'
-import { brands, locations, sales, salesPeople, suppliers, users, watches } from '../db/schema'
+import { brands, customers, locations, sales, salesPeople, suppliers, users, watches } from '../db/schema'
 import { filtersToSql, type ColumnMap } from './filter-sql'
 import { SALE_FIELDS, type FilterClause } from '@/lib/filters'
 import { isPlaceholderInvoiceNo, normaliseInvoiceNo } from '@/lib/xero-match'
@@ -107,6 +107,11 @@ function filters(query: SaleQuery): SQL | undefined {
     clauses.push(or(
       like(sql`lower(${sales.invoiceNo})`, term),
       like(sql`lower(${sales.customerName})`, term),
+    // The account's name as well as the one typed on the day, or searching
+    // for the person finds only the sales somebody happened to file under
+    // their name rather than their company's.
+    like(sql`lower(coalesce(${customers.firstName}, '') || ' ' || coalesce(${customers.lastName}, ''))`, term),
+    like(sql`lower(coalesce(${customers.company}, ''))`, term),
       like(sql`lower(${salesPeople.name})`, term),
       like(sql`lower(${watches.model})`, term),
       like(sql`cast(${watches.stockNo} as text)`, term),
@@ -186,6 +191,30 @@ async function invoiceLineCounts(references: string[]): Promise<Map<string, numb
  */
 const NORMALISED_INVOICE_NO = sql<string>`upper(regexp_replace(btrim(${sales.invoiceNo}), '[\s_]+', '', 'g'))`
 
+/**
+ * What the ledger calls the buyer.
+ *
+ * The account's name where the sale is filed against one, and what was
+ * typed on the day where it is not.
+ *
+ * `sales.customerName` is free text saved per sale, so the same person
+ * read differently on every row depending on who was at the keyboard and
+ * what they felt like typing: Alex found one sale under a man's name and
+ * the rest under his company's, with nothing to say they were the same
+ * buyer. A name on a sale is a record of what was written on the invoice;
+ * it is not an answer to "who bought this", and the ledger was asking it
+ * the wrong question.
+ *
+ * The typed name is not lost — it is still on the sale and still what the
+ * correction dialog opens on. It is simply no longer what the column
+ * prints when the book knows better.
+ */
+const BUYER_NAME = sql<string | null>`coalesce(
+  nullif(trim(coalesce(${customers.firstName}, '') || ' ' || coalesce(${customers.lastName}, '')), ''),
+  nullif(trim(coalesce(${customers.company}, '')), ''),
+  ${sales.customerName}
+)`
+
 export async function findSales(query: SaleQuery) {
   const page = Math.max(1, query.page ?? 1)
   const perPage = Math.min(200, query.perPage ?? 25)
@@ -196,7 +225,7 @@ export async function findSales(query: SaleQuery) {
       id: sales.id, invoiceNo: sales.invoiceNo, saleDate: sales.saleDate,
       amountUsd: sales.saleAmountUsd, amountGbp: sales.saleAmountGbp,
       profitUsd: sales.profitUsd, profitGbp: sales.profitGbp, marginBps: sales.marginBps,
-      channel: sales.channel, customerName: sales.customerName,
+      channel: sales.channel, customerName: BUYER_NAME,
       customerId: sales.customerId,
       saleAmount: sales.saleAmount, saleCurrency: sales.saleCurrency,
       paymentStatus: sales.paymentStatus, deliveryStatus: sales.deliveryStatus,
@@ -218,6 +247,12 @@ export async function findSales(query: SaleQuery) {
       // an inner join would quietly drop every historical row from the
       // ledger.
       .leftJoin(salesPeople, eq(salesPeople.id, sales.soldById))
+      /*
+       * Left, not inner, and for the same reason the salesperson is: a
+       * sale with nobody filed against it is still a sale, and an inner
+       * join would drop every unlinked row out of the ledger.
+       */
+      .leftJoin(customers, eq(customers.id, sales.customerId))
       .where(where)
       .orderBy(order(query))
       .limit(perPage)
@@ -229,6 +264,12 @@ export async function findSales(query: SaleQuery) {
       // salesperson, and a count whose FROM list is narrower than the WHERE
       // it is given is a query that does not run at all.
       .leftJoin(salesPeople, eq(salesPeople.id, sales.soldById))
+      /*
+       * Left, not inner, and for the same reason the salesperson is: a
+       * sale with nobody filed against it is still a sale, and an inner
+       * join would drop every unlinked row out of the ledger.
+       */
+      .leftJoin(customers, eq(customers.id, sales.customerId))
       .where(where),
   ])
 
@@ -275,6 +316,7 @@ export async function summariseSales(query: SaleQuery): Promise<SalesSummary> {
     .from(sales)
     .innerJoin(watches, eq(watches.id, sales.watchId))
     .leftJoin(salesPeople, eq(salesPeople.id, sales.soldById))
+    .leftJoin(customers, eq(customers.id, sales.customerId))
     .where(filters(query))
 
   const row = rows[0]

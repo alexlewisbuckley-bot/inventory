@@ -155,9 +155,21 @@ const watchCreateBase = z.object({
   supplierId: z.string().trim().optional().or(z.literal('')).transform((v) => v || ''),
   /** A retail seller already in the book, picked rather than typed. */
   sellerCustomerId: z.string().trim().optional().or(z.literal('')).transform((v) => v || ''),
-  sellerName: optionalText(120),
+  /*
+   * What the business has to be able to say about somebody it bought from.
+   *
+   * Deliberately the short list. The purchase screen takes an identity
+   * document and issues a self-billing invoice, and that is where a deal
+   * needing paperwork belongs; this is the counter, where the useful
+   * question is whether the person can be found again.
+   */
+  sellerFirstName: optionalText(80),
+  sellerLastName: optionalText(80),
   sellerEmail: z.union([emailSchema, z.literal('')]).optional().transform((v) => (v ? v : null)),
   sellerPhone: optionalText(40),
+  sellerAddressLine1: optionalText(160),
+  sellerCity: optionalText(80),
+  sellerCountry: optionalText(80),
   purchaseDate: z.coerce.date({ invalid_type_error: 'Enter a valid purchase date.' })
     .max(new Date(Date.now() + 86_400_000), 'Purchase date cannot be in the future.'),
   /**
@@ -216,8 +228,15 @@ export const watchCreateSchema = watchCreateBase.superRefine((value, ctx) => {
   if (value.sourceKind === 'TRADE' && !value.supplierId) {
     ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['supplierId'], message: 'Choose a supplier.' })
   }
-  if (value.sourceKind === 'RETAIL' && !value.sellerCustomerId && !value.sellerName?.trim()) {
-    ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['sellerName'], message: 'Enter their name.' })
+  if (
+    value.sourceKind === 'RETAIL'
+    && !value.sellerCustomerId
+    && !value.sellerFirstName?.trim()
+    && !value.sellerLastName?.trim()
+  ) {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom, path: ['sellerLastName'], message: 'Enter their name.',
+    })
   }
 })
 
@@ -447,6 +466,14 @@ export const saleAmendSchema = z.object({
    * The ledger's own name column, which is not always a customer record: a
    * walk-in paying cash leaves a name and nothing else, and sales booked
    * before the customer book existed have only this.
+   *
+   * Correcting it now also files them: the name goes through the customer
+   * book, so a row that read "No customer" stops reading it.
+   *
+   * Deliberately no `customerId` here. Re-pointing a sale at a different
+   * buyer by id is not a typo, it is a different sale, and a void is the
+   * honest way to say so — the name is what is being corrected, and the
+   * filing is the consequence of correcting it.
    */
   customerName: optionalText(120),
   customerCompany: optionalText(160),

@@ -16,7 +16,7 @@ import { RATE_SCALE, toBase, type RateTable } from '@/lib/currency'
 import { getRateTable } from './fx-service'
 import { logger } from '@/lib/logger'
 import { splitName } from '@/lib/customer-matching'
-import { findInBook, markTrade, type BookDetails } from './customer-book'
+import { findInBook, linkCustomer, markTrade, type BookDetails } from './customer-book'
 import { resolveSource } from './trade-source'
 import {
   BASE_CURRENCY, PRODUCT_TYPE_NOUNS, WATCH_STATUS_LABELS,
@@ -74,9 +74,13 @@ export async function createWatch(input: WatchCreateInput, actor: SessionUser): 
     kind: input.sourceKind,
     supplierId: input.supplierId,
     customerId: input.sellerCustomerId,
-    customerName: input.sellerName,
+    customerFirstName: input.sellerFirstName,
+    customerLastName: input.sellerLastName,
     customerEmail: input.sellerEmail,
     customerPhone: input.sellerPhone,
+    customerAddressLine1: input.sellerAddressLine1,
+    customerCity: input.sellerCity,
+    customerCountry: input.sellerCountry,
   }, actor)
 
   return withTransaction(async () => {
@@ -176,6 +180,33 @@ export async function createWatch(input: WatchCreateInput, actor: SessionUser): 
 export async function updateWatch(input: WatchUpdateInput, actor: SessionUser): Promise<void> {
   const rates = await getRateTable()
 
+  /*
+   * A watch can be corrected into having come from a person.
+   *
+   * The edit form offers the same choice as intake, and before this it
+   * offered it for nothing: the choice rendered, somebody picked a
+   * customer, and the update wrote whatever was in the supplier box —
+   * which on the retail path is empty. Stock bought over the counter and
+   * entered wrongly could not be put right.
+   *
+   * Only when the form actually asked. Every other caller of this — the
+   * inline cells, the bulk edits, the importer — sends no `sourceKind`
+   * and must not have its supplier touched.
+   */
+  const source = input.sourceKind === 'RETAIL'
+    ? await resolveSource({
+      kind: 'RETAIL',
+      customerId: input.sellerCustomerId,
+      customerFirstName: input.sellerFirstName,
+      customerLastName: input.sellerLastName,
+      customerEmail: input.sellerEmail,
+      customerPhone: input.sellerPhone,
+      customerAddressLine1: input.sellerAddressLine1,
+      customerCity: input.sellerCity,
+      customerCountry: input.sellerCountry,
+    }, actor)
+    : null
+
   await withTransaction(async () => {
     const rows = await db.select().from(watches).where(eq(watches.id, input.id)).limit(1)
     const existing = rows[0]
@@ -201,7 +232,8 @@ export async function updateWatch(input: WatchUpdateInput, actor: SessionUser): 
     if (input.condition !== undefined) patch.condition = input.condition
     if (input.boxPapers !== undefined) patch.boxPapers = input.boxPapers
     if (input.brandId !== undefined) patch.brandId = input.brandId
-    if (input.supplierId !== undefined) patch.supplierId = input.supplierId
+    if (source) patch.supplierId = source.supplierId
+    else if (input.supplierId) patch.supplierId = input.supplierId
     if (input.locationId !== undefined) patch.locationId = input.locationId
     if (input.ownerId !== undefined) patch.ownerId = input.ownerId || null
     // The specification. Written one at a time rather than through a loop, so
@@ -624,6 +656,20 @@ export async function amendSale(input: SaleAmendInput, actor: SessionUser): Prom
       }
     }
 
+    /*
+     * The account behind the corrected name, through the one door.
+     *
+     * Resolved before the patch so a returning buyer joins the record
+     * they already have instead of opening another.
+     */
+    const amendedCustomerId = input.customerName?.trim() || input.customerCompany?.trim()
+      ? await linkCustomer({
+        fullName: input.customerName,
+        company: input.customerCompany,
+        trade: input.channel === 'TRADE',
+      }, actor)
+      : null
+
     const patch = {
       invoiceNo: input.invoiceNo,
       saleDate: input.saleDate,
@@ -633,6 +679,19 @@ export async function amendSale(input: SaleAmendInput, actor: SessionUser): Prom
       deliveryStatus: input.deliveryStatus,
       customerName: input.customerName ?? null,
       customerCompany: input.customerCompany ?? null,
+      /*
+       * Correcting the name files them, rather than just relabelling.
+       *
+       * This wrote the name as text and left `customerId` alone, so a sale
+       * that said "No customer" still said it after somebody had typed the
+       * customer in — the one thing they had just done to fix it. Alex:
+       * "no way to add customer later down the line."
+       *
+       * An existing link is kept where nothing was typed to replace it: a
+       * correction that only changes the invoice number must not unfile
+       * the buyer.
+       */
+      customerId: amendedCustomerId ?? sale.customerId,
       soldById: input.soldById ?? null,
       notes: input.notes ?? null,
       // Against the corrected cost, so the profit on the row agrees with the

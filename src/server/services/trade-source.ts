@@ -1,4 +1,4 @@
-import { and, eq, isNull, sql } from 'drizzle-orm'
+import { and, asc, eq, isNull, ne, sql } from 'drizzle-orm'
 import { db, withTransaction } from '../db/client'
 import { customers, suppliers } from '../db/schema'
 import { recordAudit } from './audit'
@@ -45,9 +45,13 @@ export interface SourceInput {
   /** Retail: an account already in the book, picked rather than typed. */
   customerId?: string | null
   /** Retail: what was typed, when they are not in the book yet. */
-  customerName?: string | null
+  customerFirstName?: string | null
+  customerLastName?: string | null
   customerEmail?: string | null
   customerPhone?: string | null
+  customerAddressLine1?: string | null
+  customerCity?: string | null
+  customerCountry?: string | null
 }
 
 export interface Source {
@@ -151,19 +155,60 @@ export async function resolveSource(input: SourceInput, actor: SessionUser): Pro
    */
   const customerId = input.customerId?.trim()
     || await linkCustomer({
-      fullName: input.customerName,
+      firstName: input.customerFirstName,
+      lastName: input.customerLastName,
       email: input.customerEmail,
       phone: input.customerPhone,
+      country: input.customerCountry,
       trade: false,
     }, actor)
 
   if (!customerId) {
     throw new ValidationError('Say who you bought it from.', {
-      customerName: 'Enter their name.',
+      sellerLastName: 'Enter their name.',
     })
   }
 
+  /*
+   * What was typed, written onto their record — but only into blanks.
+   *
+   * Somebody picked from the book who now gives a phone number should end
+   * up with that phone number on file. Somebody picked from the book who
+   * leaves the boxes empty must not have their address erased, which is
+   * what writing the whole form over the record would do. A blank here
+   * means "not asked", exactly as it does on the purchase screen.
+   */
+  await fillBlanks(customerId, input)
+
   return { supplierId: await privateSellerFor(customerId, actor), customerId }
+}
+
+/** Only what was given, and only where the record has nothing. */
+async function fillBlanks(customerId: string, input: SourceInput): Promise<void> {
+  const [existing] = await db.select().from(customers)
+    .where(eq(customers.id, customerId)).limit(1)
+  if (!existing) return
+
+  const offered: Array<[keyof typeof customers.$inferSelect, string | null | undefined]> = [
+    ['email', input.customerEmail],
+    ['phone', input.customerPhone],
+    ['addressLine1', input.customerAddressLine1],
+    ['city', input.customerCity],
+    ['country', input.customerCountry],
+  ]
+
+  const patch: Record<string, string> = {}
+  for (const [field, value] of offered) {
+    const given = value?.trim()
+    if (!given) continue
+    const held = (existing as Record<string, unknown>)[field]
+    if (held !== null && held !== undefined && String(held).trim() !== '') continue
+    patch[field] = given
+  }
+
+  if (Object.keys(patch).length === 0) return
+  await db.update(customers).set({ ...patch, updatedAt: new Date() })
+    .where(eq(customers.id, customerId))
 }
 
 /**
@@ -235,4 +280,46 @@ export async function markPrivateSellers(
   })
   logger.info('private sellers marked', { marked: found.length, actorId: actor.id })
   return { marked: found.length }
+}
+
+/**
+ * The two lists the intake and edit forms offer, in one place.
+ *
+ * They were written into the intake page and nowhere else, and the edit
+ * page — which renders the same form — got an empty customer list and a
+ * supplier list that still included private sellers. The choice rendered
+ * on both screens and only worked on one, which is the exact failure that
+ * putting a query in a page instead of behind a name produces.
+ */
+export async function tradeSuppliers(): Promise<Array<{ id: string; name: string }>> {
+  return db.select({ id: suppliers.id, name: suppliers.name }).from(suppliers)
+    .where(and(isNull(suppliers.deletedAt), ne(suppliers.entityType, 'PRIVATE_SELLER')))
+    .orderBy(asc(suppliers.name))
+}
+
+/**
+ * The customer book, labelled the way the Customers screen labels it.
+ *
+ * A company on a customer record is the trading name and belongs on the
+ * label, because "Harley Trend" and "Harley Trend · Trend Sourcing" are
+ * how somebody tells two people apart in a dropdown.
+ */
+export async function pickableCustomers(): Promise<Array<{ id: string; name: string }>> {
+  const rows = await db
+    .select({
+      id: customers.id,
+      firstName: customers.firstName,
+      lastName: customers.lastName,
+      company: customers.company,
+    })
+    .from(customers)
+    .where(isNull(customers.deletedAt))
+    .orderBy(asc(customers.lastName), asc(customers.firstName))
+
+  return rows.map((row) => {
+    const person = `${row.firstName ?? ''} ${row.lastName ?? ''}`.trim()
+    const company = row.company?.trim()
+    if (person && company && person !== company) return { id: row.id, name: `${person} · ${company}` }
+    return { id: row.id, name: person || company || '—' }
+  })
 }
