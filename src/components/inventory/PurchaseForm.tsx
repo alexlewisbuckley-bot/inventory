@@ -75,7 +75,6 @@ export function PurchaseForm({ brands }: PurchaseFormProps) {
   const [method, setMethod] = useState<PaymentMethod>('CASH')
   const [currency, setCurrency] = useState<CurrencyCode>('AED')
   const [invoiceNo, setInvoiceNo] = useState('')
-  const [brand, setBrand] = useState('Rolex')
 
   const [sellerKind, setSellerKind] = useState<SellerKind>('INDIVIDUAL')
   const [selfBilled, setSelfBilled] = useState(true)
@@ -140,16 +139,50 @@ export function PurchaseForm({ brands }: PurchaseFormProps) {
     fill('lastName', seller.lastName)
     fill('idIssuer', seller.nationality)
     fill('idExpiresOn', seller.expiresOn)
-    fill('model', watch.model)
-    fill('serial', watch.serial)
-    fill('year', watch.year)
+    /*
+     * The watch goes on the first line, not into the flat record.
+     *
+     * This wrote `model`, `serial` and `year` into the same place the
+     * seller's fields live, and nothing renders them there — the watch
+     * fields moved onto the line rows when a purchase learned to carry
+     * several watches, and this was left pointing at where they used to
+     * be. So a photograph of the watch read the reference, the serial
+     * and the year, said so in the panel, and filled in nothing.
+     *
+     * The first line, because that is the one a single-watch purchase
+     * has and the one somebody photographing a watch is filling in.
+     */
+    const line: Partial<WatchRow> = {}
+    const onLine = (field: keyof WatchRow, value: string | number | null) => {
+      if (value === null || value === '') return
+      /*
+       * Never over a value somebody typed.
+       *
+       * The stock intake has always worked this way and says why: a
+       * field somebody typed and watched get overwritten a second later
+       * by a machine is the behaviour that makes people stop trusting
+       * the feature. It matters more here now that a second photograph
+       * can be read minutes after the first, with the reference already
+       * corrected by hand in between.
+       */
+      if (String(rows[0]?.[field] ?? '').trim() !== '') return
+      line[field] = String(value)
+      filled.add(field)
+    }
+    onLine('model', watch.model)
+    onLine('serial', watch.serial)
+    onLine('year', watch.year)
+    /*
+     * Only a brand the book already keeps, which is the rule this had
+     * before and still the right one: the picker offers the book's
+     * brands and nothing else, so a maker it has never held would be a
+     * value that is not among the options.
+     */
+    if (watch.brandId && watch.brand) onLine('brand', watch.brand)
+    if (Object.keys(line).length > 0) setRow(0, line)
 
     if (seller.documentKind) { setIdKind(seller.documentKind); filled.add('idKind') }
     if (seller.idNumber) { setIdNumber(seller.idNumber); filled.add('idNumber') }
-    // Only a brand the book already keeps. A maker it has never held is
-    // left for the person to add deliberately, as the stock intake does.
-    if (watch.brandId && watch.brand) { setBrand(watch.brand); filled.add('brand') }
-
     /*
      * Added to, not replaced.
      *

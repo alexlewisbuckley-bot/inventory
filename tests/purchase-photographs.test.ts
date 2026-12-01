@@ -99,3 +99,50 @@ describe('the supplier row behind a private seller', () => {
     expect(fn.indexOf('if (sameName)')).toBeLessThan(fn.indexOf('await db.insert(suppliers)'))
   })
 })
+
+describe('what a reading actually fills in', () => {
+  const form = read('src/components/inventory/PurchaseForm.tsx')
+  const absorb = form.slice(form.indexOf('function absorb'), form.indexOf('const company ='))
+
+  it('puts the watch on the line the form renders', () => {
+    /*
+     * It wrote `model`, `serial` and `year` into the record the seller's
+     * fields live in, and nothing renders them there — the watch fields
+     * moved onto the line rows when a purchase learned to carry several
+     * watches, and this was left pointing at where they used to be.
+     *
+     * So a photograph of the watch read the reference, the serial and
+     * the year, said all three in the panel, and filled in nothing. Two
+     * and a half thousand tests passed either way, because every one of
+     * them asked what the reading returned rather than where it landed.
+     */
+    expect(absorb).toContain('setRow(0, line)')
+    for (const field of ['model', 'serial', 'year', 'brand']) {
+      expect(absorb).toContain(`onLine('${field}'`)
+    }
+  })
+
+  it('keeps the seller on the record the seller fields read', () => {
+    // The other half of the same question: these are rendered from the
+    // flat record and must stay there.
+    for (const field of ['firstName', 'lastName', 'idIssuer', 'idExpiresOn']) {
+      expect(absorb).toContain(`fill('${field}'`)
+    }
+  })
+
+  it('fills only what the line has not got', () => {
+    /*
+     * A field somebody typed and watched get overwritten a second later
+     * by a machine is the behaviour that makes people stop trusting the
+     * feature — and a second photograph can now be read minutes after
+     * the first, with the reference corrected by hand in between.
+     */
+    expect(absorb).toContain("if (String(rows[0]?.[field] ?? '').trim() !== '') return")
+  })
+
+  it('leaves a maker the book has never held for a person to add', () => {
+    // The picker offers the book's brands and nothing else, so a brand
+    // it does not keep would be a value that is not among the options.
+    expect(absorb).toContain("if (watch.brandId && watch.brand) onLine('brand', watch.brand)")
+  })
+})
