@@ -863,7 +863,6 @@ export async function buybackTotals(from?: Date, to?: Date, soldById?: string): 
     .from(buybackCharges)
     .innerJoin(buybacks, eq(buybacks.id, buybackCharges.buybackId))
     // Left: a loan with nobody filed against it is still a loan.
-    .leftJoin(customers, eq(customers.id, buybacks.customerId))
     .where(and(...window))
 
   const paid = Number(row?.paid ?? 0)
@@ -974,6 +973,9 @@ export async function listBuybackCharges(from?: Date, to?: Date, cap = 2000, sol
     .from(buybackCharges)
     .innerJoin(buybacks, eq(buybacks.id, buybackCharges.buybackId))
     .leftJoin(salesPeople, eq(salesPeople.id, buybacks.soldById))
+    // The account whose name this row prints. Left, because a loan with
+    // nobody filed against it is still a loan.
+    .leftJoin(customers, eq(customers.id, buybacks.customerId))
     .where(and(...window))
     .orderBy(desc(buybackCharges.dueOn))
     .limit(cap)
@@ -1015,6 +1017,9 @@ export async function buybackByPersonDetailed(from?: Date, to?: Date, onlyPerson
     .from(buybackCharges)
     .innerJoin(buybacks, eq(buybacks.id, buybackCharges.buybackId))
     .leftJoin(salesPeople, eq(salesPeople.id, buybacks.soldById))
+    // The account whose name this row prints. Left, because a loan with
+    // nobody filed against it is still a loan.
+    .leftJoin(customers, eq(customers.id, buybacks.customerId))
     .where(and(...window))
     .groupBy(buybacks.soldById, salesPeople.name)
 

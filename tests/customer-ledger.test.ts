@@ -31,13 +31,25 @@ describe('what the ledger calls the buyer', () => {
      * sale under his name and his commission under his company's, and
      * reported the same fault twice.
      */
-    expect(repo).toContain('buyerName(sales.customerName)')
-    const brokerage = read('src/server/services/brokerage-service.ts')
-    expect(brokerage).toContain('buyerName(brokerages.soldTo)')
-    expect(brokerage).toContain('.leftJoin(customers, eq(customers.id, brokerages.customerId))')
-    const buyback = read('src/server/services/buyback-service.ts')
-    expect(buyback).toContain('buyerName(buybacks.customerName)')
-    expect(buyback).toContain('.leftJoin(customers, eq(customers.id, buybacks.customerId))')
+    /*
+     * The join is checked inside the query that reads the columns, not
+     * anywhere in the file — which is how this went out broken. The
+     * first version of this test looked for the text, found it in a
+     * neighbouring query it had been added to by mistake, and passed
+     * while the Sales screen died on "missing FROM-clause entry for
+     * table customers".
+     */
+    const usesTheBook = (source: string, column: string) => {
+      const at = source.indexOf(`buyerName(${column})`)
+      expect(at).toBeGreaterThan(-1)
+      // From the select, to the end of that one query.
+      const query = source.slice(at, source.indexOf('.where(', at))
+      expect(query).toContain('leftJoin(customers')
+    }
+
+    usesTheBook(repo, 'sales.customerName')
+    usesTheBook(read('src/server/services/brokerage-service.ts'), 'brokerages.soldTo')
+    usesTheBook(read('src/server/services/buyback-service.ts'), 'buybacks.customerName')
   })
 
   it('joins the book without dropping the unfiled rows', () => {
