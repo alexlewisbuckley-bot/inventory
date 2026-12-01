@@ -307,7 +307,7 @@ export async function findSalesLedger(query: SaleQuery): Promise<Ledger> {
       ? 'Extension fee'
       : `Interest${row.periodIndex ? `, month ${row.periodIndex}` : ''}`,
     brandName: 'Buy-back',
-    supplierName: row.customerName,
+    supplierName: row.customerName ?? '—',
     costGbp: 0,
     costUsd: null,
     vsEstimateGbp: null,

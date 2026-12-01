@@ -4,6 +4,7 @@ import {
   buybackCharges, buybackItems, buybackRenewals, buybacks, customers, salesPeople,
 } from '../db/schema'
 import { newId } from '@/lib/ids'
+import { buyerName } from '../db/predicates'
 import { addMonths } from '@/lib/checks'
 import { BASE_CURRENCY, type BuybackChargeKind, type BuybackStatus, type CurrencyCode } from '@/lib/enums'
 import { RATE_SCALE, type RateTable } from '@/lib/currency'
@@ -861,6 +862,8 @@ export async function buybackTotals(from?: Date, to?: Date, soldById?: string): 
     })
     .from(buybackCharges)
     .innerJoin(buybacks, eq(buybacks.id, buybackCharges.buybackId))
+    // Left: a loan with nobody filed against it is still a loan.
+    .leftJoin(customers, eq(customers.id, buybacks.customerId))
     .where(and(...window))
 
   const paid = Number(row?.paid ?? 0)
@@ -927,7 +930,8 @@ export async function listBuybackCharges(from?: Date, to?: Date, cap = 2000, sol
   invoiceNo: string | null
   xeroSeenImportId: string | null
   reference: string | null
-  customerName: string
+  /** The account's name, or what was typed where there is no account. */
+  customerName: string | null
   /** The account the loan is against, so the ledger can open it. */
   customerId: string | null
   soldByName: string | null
@@ -960,7 +964,9 @@ export async function listBuybackCharges(from?: Date, to?: Date, cap = 2000, sol
       invoiceNo: buybackCharges.invoiceNo,
       xeroSeenImportId: buybackCharges.xeroSeenImportId,
       reference: buybacks.reference,
-      customerName: buybacks.customerName,
+      // The account's name where the loan is filed against one, by the
+      // same rule the other two ledgers use.
+      customerName: buyerName(buybacks.customerName),
       // Same reason: the ledger prints this name and had nothing to open.
       customerId: buybacks.customerId,
       soldByName: salesPeople.name,
