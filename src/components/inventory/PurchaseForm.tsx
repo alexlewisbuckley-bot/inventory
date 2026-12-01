@@ -150,7 +150,15 @@ export function PurchaseForm({ brands }: PurchaseFormProps) {
     // left for the person to add deliberately, as the stock intake does.
     if (watch.brandId && watch.brand) { setBrand(watch.brand); filled.add('brand') }
 
-    setFromPhoto(filled)
+    /*
+     * Added to, not replaced.
+     *
+     * A second photograph read later fills different fields, and
+     * replacing the set would take the "Read from the photograph" note
+     * off everything the first one settled — so the ID's fields would
+     * silently stop being marked the moment the watch was photographed.
+     */
+    setFromPhoto((current) => new Set([...current, ...filled]))
   }
 
   const company = sellerKind === 'COMPANY'
@@ -247,6 +255,28 @@ export function PurchaseForm({ brands }: PurchaseFormProps) {
             'Add it on the seller’s record, then open the invoice again.',
           )
         }
+      } else if (selfBilled && !company) {
+        /*
+         * Said out loud, because losing it silently is how it was lost.
+         *
+         * Alex photographed an identity document, the purchase saved,
+         * and the invoice went out saying "Not on file" — with nothing
+         * anywhere having mentioned it. A self-billing invoice exists to
+         * show who the watch was bought from; going out without the
+         * document is the one outcome this feature must never reach
+         * quietly.
+         *
+         * Not a refusal: the purchase happened and the money moved, and
+         * refusing to record it because a photograph is missing would be
+         * worse. It is a sentence telling somebody what is still owed.
+         */
+        toast.error(
+          'The purchase is saved, but there is no ID on file',
+          identity
+            ? 'The seller has no customer record yet — add the ID on their record.'
+            : 'Tag the photograph as ID above, or add one on the seller’s record,'
+              + ' then open the invoice again.',
+        )
       }
 
       toast.success(

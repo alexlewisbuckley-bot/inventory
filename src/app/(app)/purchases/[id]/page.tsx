@@ -15,8 +15,10 @@ import {
   type CurrencyCode, type PaymentMethod, type VatScheme,
 } from '@/lib/enums'
 import { formatCurrency } from '@/lib/currency'
-import { describeWatch, invoiceDate } from '@/lib/purchase-invoice'
+import { describeWatch, invoiceDate, invoiceMoney } from '@/lib/purchase-invoice'
 import { DeletePurchase } from '@/components/inventory/DeletePurchase'
+import { PurchaseShare } from '@/components/inventory/PurchaseShare'
+import { purchaseMessage } from '@/lib/purchase-message'
 
 export const metadata: Metadata = { title: 'Purchase' }
 export const dynamic = 'force-dynamic'
@@ -104,6 +106,28 @@ export default async function PurchasePage({ params }: { params: { id: string } 
           + ` bought from ${seller} on ${invoiceDate(purchase.invoiceDate)}.`}
         actions={(
           <div className="flex items-center gap-2">
+            {/*
+              Giving the seller their copy, which the flow stopped short
+              of: it produced the document and then left somebody to find
+              a way of actually handing it over.
+            */}
+            <PurchaseShare
+              purchaseId={purchase.id}
+              invoiceNo={purchase.invoiceNo}
+              phone={purchase.phone}
+              selfBilled={purchase.selfBilled}
+              message={purchaseMessage({
+                invoiceNo: purchase.invoiceNo,
+                sellerName: person || seller,
+                // The page's own line list has no brand on it; the model
+                // and serial are what identify the piece anyway.
+                lines: lines.map((line) => describeWatch({
+                  brand: '', model: line.model, serial: line.serial,
+                })),
+                total: invoiceMoney(purchase.amount, purchase.currency),
+                businessName: 'One Street Watches',
+              })}
+            />
             {/*
               The owner's alone. Drawn only for them, and asserted again on
               the server — a button that is not drawn is not a check.

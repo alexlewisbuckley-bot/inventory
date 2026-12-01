@@ -181,6 +181,26 @@ describe('what a sale learns about the buyer', () => {
     expect(fill).toContain('if (Object.keys(patch).length === 0) return')
   })
 
+  it('fills the name from the picker, not only from a round trip', () => {
+    /*
+     * Alex picked a customer and watched both name boxes stay empty. The
+     * fetch was the only thing that filled them, and it can come back
+     * with nothing — a record filed under a company, or a request that
+     * simply failed — so the one fact the screen was already showing was
+     * the one the form did not have.
+     *
+     * Anything the picker can answer, the picker answers.
+     */
+    const modal = read('src/components/inventory/QuickSellModal.tsx')
+    const chooser = modal.slice(modal.indexOf('const chooseCustomer'))
+    const pickerFill = chooser.indexOf('setBuyerFirst(shown.firstName)')
+    const fetchFill = chooser.indexOf('void sellerDetailsAction(id)')
+    expect(pickerFill).toBeGreaterThan(-1)
+    expect(pickerFill).toBeLessThan(fetchFill)
+    // And a failed fetch must leave what the picker gave.
+    expect(chooser.slice(0, 2000)).toContain('.catch(() => {')
+  })
+
   it('shows the buyer block for somebody picked, not only somebody new', () => {
     /*
      * It appeared only while adding a buyer, so choosing an existing
