@@ -7,6 +7,7 @@ import {
 } from '@/components/ui'
 import { recordSaleAction } from '@/app/actions/watches'
 import { sellerDetailsAction } from '@/app/actions/customer-book'
+import { splitName } from '@/lib/customer-matching'
 import { quickCreateCustomerAction } from '@/app/actions/crm'
 import { IdDocumentUpload, uploadIdDocument } from '@/components/crm/IdDocumentUpload'
 import { formatMoneyInput, formatPct, parseMoneyInput } from '@/lib/money'
@@ -174,22 +175,44 @@ export function QuickSellModal({
     setCustomerCompany(customer.company ?? '')
     setCustomerEmail(customer.email ?? '')
     setCustomerPhone(customer.phone ?? '')
+
+    /*
+     * The name, from what is already on screen.
+     *
+     * Set here and not only from the fetch below. Alex picked a customer
+     * and watched both name boxes stay empty: the fetch is the only thing
+     * that filled them, and it can come back with nothing — a record
+     * filed under a company, or a round trip that simply failed — and
+     * then the one fact the screen was already showing was the one the
+     * form did not have.
+     *
+     * Anything the picker can answer, the picker answers. The fetch is
+     * for what it cannot: the address, and a better-split name.
+     */
+    const shown = splitName(customer.name.split(' · ')[0])
+    setBuyerFirst(shown.firstName)
+    setBuyerLast(shown.lastName)
+
     /*
      * The rest of what the book holds, which this list does not carry.
      *
-     * Their name, address and the document their record was opened on
-     * are what the sale needs and what the dropdown does not have room
-     * for, so they are fetched once a person is actually chosen.
+     * Their address and the fuller form of their name, fetched once a
+     * person is actually chosen. It only ever improves on the above, and
+     * a failure leaves the screen exactly as it already was.
      */
-    void sellerDetailsAction(id).then((result) => {
-      if (!result.ok || !result.details) return
-      const d = result.details
-      setBuyerFirst((current) => current || d.firstName)
-      setBuyerLast((current) => current || d.lastName)
-      setBuyerLine1((current) => current || d.addressLine1)
-      setBuyerCity((current) => current || d.city)
-      setBuyerCountry((current) => current || d.country)
-    })
+    void sellerDetailsAction(id)
+      .then((result) => {
+        if (!result.ok || !result.details) return
+        const d = result.details
+        if (d.firstName || d.lastName) {
+          setBuyerFirst(d.firstName)
+          setBuyerLast(d.lastName)
+        }
+        setBuyerLine1((current) => current || d.addressLine1)
+        setBuyerCity((current) => current || d.city)
+        setBuyerCountry((current) => current || d.country)
+      })
+      .catch(() => { /* The boxes keep what the picker already gave them. */ })
     // The channel follows the customer: a dealer is a trade sale, and having
     // to remember to change it is how the split between the two lines of
     // business quietly stops being true.

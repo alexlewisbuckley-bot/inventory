@@ -103,6 +103,27 @@ export async function privateSellerFor(
     || customer.company
     || 'Private seller'
 
+  /*
+   * A row of that name may already be there.
+   *
+   * Supplier names are unique, so inserting blindly turns an ordinary
+   * purchase into a database constraint error on the screen — which is
+   * what happens when somebody was entered as a supplier by hand before
+   * this existed, or when their customer record was removed and the
+   * supplier row behind it stayed. Adopting the row is also the right
+   * answer: it is the same person, and the watches already point at it.
+   */
+  const [sameName] = await db.select({ id: suppliers.id }).from(suppliers)
+    .where(and(eq(suppliers.name, name), isNull(suppliers.deletedAt))).limit(1)
+  if (sameName) {
+    await db.update(suppliers)
+      .set({ entityType: 'PRIVATE_SELLER', updatedAt: new Date() })
+      .where(eq(suppliers.id, sameName.id))
+    await db.update(customers).set({ supplierId: sameName.id, updatedAt: new Date() })
+      .where(eq(customers.id, customerId))
+    return sameName.id
+  }
+
   return withTransaction(async () => {
     const id = newId('sup')
     await db.insert(suppliers).values({

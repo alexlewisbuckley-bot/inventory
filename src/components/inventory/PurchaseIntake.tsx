@@ -1,6 +1,8 @@
 'use client'
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { Check, CircleAlert, IdCard, Loader2, RotateCcw, Upload, Watch } from 'lucide-react'
+import {
+  Check, CircleAlert, IdCard, Loader2, Plus, RotateCcw, Upload, Watch,
+} from 'lucide-react'
 import { cn } from '@/lib/cn'
 import { downscaleImage, isUploadableImage } from '@/lib/downscale'
 import { foundIn, kindsFor, type Found, type SellerReading } from '@/lib/purchase-reading'
@@ -53,12 +55,37 @@ export function PurchaseIntake({ onRead, onFiles }: {
   const [unreadable, setUnreadable] = useState<string | null>(null)
   const [dragging, setDragging] = useState(false)
   const input = useRef<HTMLInputElement | null>(null)
+  /*
+   * Whether the next pick joins what is held or replaces it.
+   *
+   * One hidden file input serves both the empty dropzone and the "Add
+   * another" button, and a ref rather than state because the change
+   * event fires long after the click that set it.
+   */
+  const adding = useRef(false)
+  /** What is held, readable without waiting for a render. */
+  const heldRef = useRef<HeldFile[]>([])
 
   // Object URLs, and a tab that takes in twenty watches leaks twenty.
   const urls = useRef<string[]>([])
   useEffect(() => () => { urls.current.forEach((url) => URL.revokeObjectURL(url)) }, [])
 
-  const read = useCallback(async (files: File[]) => {
+  /*
+   * Reading again, without throwing away the first reading.
+   *
+   * The documents do not arrive at once. Somebody photographs the ID
+   * while the seller is holding it, then turns the watch over for the
+   * serial, then finds the card in the box — and until now the second
+   * photograph had to be dropped at the same moment as the first or not
+   * at all, because the only thing on offer afterwards was "Start
+   * again". Alex: "Should be able to add a second image after the first
+   * one."
+   *
+   * `adding` keeps what is already held and merges what comes back. The
+   * form itself already only fills empty fields from a reading, so a
+   * photograph of the watch cannot wipe the seller read off the ID.
+   */
+  const read = useCallback(async (files: File[], adding = false) => {
     const images = files.filter(isUploadableImage)
     if (images.length === 0) {
       setNote('Those were not photographs. Drop the ID, the watch and its card.')
@@ -104,10 +131,27 @@ export function PurchaseIntake({ onRead, onFiles }: {
         return
       }
 
-      keep(sent, payload.watch.imageKinds)
-      onRead(payload.watch, payload.seller ?? emptySeller)
-      setFound(foundIn(payload.watch, payload.seller ?? emptySeller))
-      setUnreadable(payload.watch.unreadable)
+      // Held in locals: the narrowing above is lost inside the state
+      // updaters below, and `payload.watch` is nullable on the wire.
+      const watch = payload.watch
+      const seller = payload.seller ?? emptySeller
+
+      keep(sent, watch.imageKinds)
+      onRead(watch, seller)
+      /*
+       * One line per thing, with the newer reading winning a field the
+       * older one also found. Two photographs of the same card should
+       * not produce the ID number twice.
+       */
+      setFound((current) => {
+        const fresh = foundIn(watch, seller)
+        if (!adding) return fresh
+        const names = new Set(fresh.map((entry) => entry.field))
+        return [...current.filter((entry) => !names.has(entry.field)), ...fresh]
+      })
+      // Only the newest reading can say a watch was unreadable; an older
+      // complaint about a photograph already superseded is noise.
+      setUnreadable(watch.unreadable)
       setPhase('done')
     } catch {
       setNote('Something went wrong sending those photographs.')
@@ -116,17 +160,42 @@ export function PurchaseIntake({ onRead, onFiles }: {
 
     function keep(files: File[], kinds: readonly string[]) {
       const sorted = kindsFor(files.length, kinds)
-      const next = files.map((file, index) => {
+      const fresh = files.map((file, index) => {
         const url = URL.createObjectURL(file)
         urls.current.push(url)
         return { file, kind: sorted[index]!, url }
       })
+      /*
+       * The parent is told outside the updater.
+       *
+       * Calling `onFiles` inside it sets state on another component
+       * while this one is rendering, which React warns about and which
+       * runs twice in development. `heldRef` carries what is currently
+       * held so appending does not need the updater's argument.
+       */
+      const next = adding ? [...heldRef.current, ...fresh] : fresh
+      heldRef.current = next
       setHeld(next)
       onFiles(next)
     }
   }, [onFiles, onRead])
 
+  /**
+   * Correct what a photograph is.
+   *
+   * The parent is told straight away, because the only thing it does
+   * with these is decide which one is the identity document when the
+   * purchase is saved.
+   */
+  const retag = (index: number, kind: HeldFile['kind']) => {
+    const next = heldRef.current.map((photo, at) => (at === index ? { ...photo, kind } : photo))
+    heldRef.current = next
+    setHeld(next)
+    onFiles(next)
+  }
+
   const reset = () => {
+    heldRef.current = []
     setHeld([])
     onFiles([])
     setFound([])
@@ -146,14 +215,24 @@ export function PurchaseIntake({ onRead, onFiles }: {
         onChange={(event) => {
           const files = Array.from(event.target.files ?? [])
           event.target.value = ''
-          if (files.length) void read(files)
+          const more = adding.current
+          adding.current = false
+          if (files.length) void read(files, more)
         }}
       />
 
-      {phase === 'idle' || phase === 'reading' ? (
+      {/*
+        * The big dropzone belongs to an empty start only.
+        *
+        * Reading a second photograph used to throw the panel away and
+        * put "Drop the ID, the watch and its card" back on screen — so
+        * for ten seconds the page looked as though it had forgotten the
+        * first one and was asking for everything again.
+        */}
+      {phase === 'idle' || (phase === 'reading' && held.length === 0) ? (
         <button
           type="button"
-          onClick={() => input.current?.click()}
+          onClick={() => { adding.current = false; input.current?.click() }}
           onDragOver={(event) => { event.preventDefault(); setDragging(true) }}
           onDragLeave={() => setDragging(false)}
           onDrop={(event) => {
@@ -197,16 +276,52 @@ export function PurchaseIntake({ onRead, onFiles }: {
           )}
         </button>
       ) : (
-        <div className="rounded-lg border border-line-subtle bg-surface-raised p-4">
+        /*
+         * The panel takes photographs too.
+         *
+         * Somebody who has just dropped the ID and is holding the watch
+         * should be able to drop it where they are already looking,
+         * rather than hunting for a control. The button is there for the
+         * same act by a different route.
+         */
+        <div
+          onDragOver={(event) => { event.preventDefault(); setDragging(true) }}
+          onDragLeave={() => setDragging(false)}
+          onDrop={(event) => {
+            event.preventDefault()
+            setDragging(false)
+            const files = Array.from(event.dataTransfer.files)
+            if (files.length) void read(files, true)
+          }}
+          className={cn(
+            'rounded-lg border bg-surface-raised p-4 transition-colors',
+            dragging ? 'border-teal-500 bg-teal-500/10' : 'border-line-subtle',
+          )}
+        >
           <div className="mb-3 flex flex-wrap items-center gap-2">
-            {phase === 'done'
+            {phase === 'done' || phase === 'reading'
               ? <Check className="size-4 text-content-accent" aria-hidden />
               : <CircleAlert className="size-4 text-content-warning" aria-hidden />}
             <p className="flex-1 text-small font-semibold text-content-primary">
-              {phase === 'done'
+              {phase === 'done' || phase === 'reading'
                 ? `${found.length} ${found.length === 1 ? 'thing' : 'things'} read off ${held.length} ${held.length === 1 ? 'photograph' : 'photographs'}`
                 : 'Nothing was read'}
             </p>
+            {phase === 'reading' ? (
+              <span className="inline-flex items-center gap-1.5 text-caption text-content-secondary">
+                <Loader2 className="size-3.5 animate-spin" aria-hidden />
+                Reading it…
+              </span>
+            ) : (
+              <button
+                type="button"
+                onClick={() => { adding.current = true; input.current?.click() }}
+                className="inline-flex items-center gap-1.5 text-caption font-semibold text-content-accent hover:underline"
+              >
+                <Plus className="size-3.5" aria-hidden />
+                Add another photograph
+              </button>
+            )}
             <button
               type="button"
               onClick={reset}
@@ -249,19 +364,41 @@ export function PurchaseIntake({ onRead, onFiles }: {
             </p>
           )}
 
+          {/*
+            What each photograph is, and a way to say so.
+            
+            The reading guesses this, and when it cannot read at all —
+            no key, a dark photograph, a refusal — every picture falls
+            back to "Watch". An identity document labelled Watch is
+            filed as a picture of the watch and never reaches the
+            seller's record, so the invoice goes out without it and
+            nothing on screen said a word.
+            
+            So the label is a control. The person holding the documents
+            knows which is which, and now there is somewhere to say it.
+           */}
           {held.length > 0 && (
-            <ul className="flex flex-wrap gap-2">
-              {held.map((photo) => (
-                <li key={photo.url} className="relative">
+            <ul className="flex flex-wrap gap-3">
+              {held.map((photo, index) => (
+                <li key={photo.url}>
                   {/* eslint-disable-next-line @next/next/no-img-element */}
                   <img
                     src={photo.url}
                     alt=""
                     className="size-16 rounded-sm border border-line-subtle object-cover"
                   />
-                  <span className="mt-0.5 block text-center text-micro text-content-tertiary">
-                    {IMAGE_KIND_LABELS[photo.kind]}
-                  </span>
+                  <label className="mt-1 block">
+                    <span className="sr-only">What this photograph is</span>
+                    <select
+                      value={photo.kind}
+                      onChange={(event) => retag(index, event.target.value as HeldFile['kind'])}
+                      className="w-16 rounded-sm border border-line-subtle bg-surface-raised px-1 py-0.5 text-micro text-content-secondary"
+                    >
+                      {(['WATCH', 'CARD', 'DOCUMENT', 'TRADE'] as const).map((kind) => (
+                        <option key={kind} value={kind}>{IMAGE_KIND_LABELS[kind]}</option>
+                      ))}
+                    </select>
+                  </label>
                 </li>
               ))}
             </ul>

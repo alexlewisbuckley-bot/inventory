@@ -31,13 +31,25 @@ describe('what the ledger calls the buyer', () => {
      * sale under his name and his commission under his company's, and
      * reported the same fault twice.
      */
-    expect(repo).toContain('buyerName(sales.customerName)')
-    const brokerage = read('src/server/services/brokerage-service.ts')
-    expect(brokerage).toContain('buyerName(brokerages.soldTo)')
-    expect(brokerage).toContain('.leftJoin(customers, eq(customers.id, brokerages.customerId))')
-    const buyback = read('src/server/services/buyback-service.ts')
-    expect(buyback).toContain('buyerName(buybacks.customerName)')
-    expect(buyback).toContain('.leftJoin(customers, eq(customers.id, buybacks.customerId))')
+    /*
+     * The join is checked inside the query that reads the columns, not
+     * anywhere in the file — which is how this went out broken. The
+     * first version of this test looked for the text, found it in a
+     * neighbouring query it had been added to by mistake, and passed
+     * while the Sales screen died on "missing FROM-clause entry for
+     * table customers".
+     */
+    const usesTheBook = (source: string, column: string) => {
+      const at = source.indexOf(`buyerName(${column})`)
+      expect(at).toBeGreaterThan(-1)
+      // From the select, to the end of that one query.
+      const query = source.slice(at, source.indexOf('.where(', at))
+      expect(query).toContain('leftJoin(customers')
+    }
+
+    usesTheBook(repo, 'sales.customerName')
+    usesTheBook(read('src/server/services/brokerage-service.ts'), 'brokerages.soldTo')
+    usesTheBook(read('src/server/services/buyback-service.ts'), 'buybacks.customerName')
   })
 
   it('joins the book without dropping the unfiled rows', () => {
@@ -179,6 +191,26 @@ describe('what a sale learns about the buyer', () => {
     const fill = book.slice(book.indexOf('export async function fillCustomerBlanks'))
     expect(fill).toContain("if (held !== null && held !== undefined && String(held).trim() !== '') continue")
     expect(fill).toContain('if (Object.keys(patch).length === 0) return')
+  })
+
+  it('fills the name from the picker, not only from a round trip', () => {
+    /*
+     * Alex picked a customer and watched both name boxes stay empty. The
+     * fetch was the only thing that filled them, and it can come back
+     * with nothing — a record filed under a company, or a request that
+     * simply failed — so the one fact the screen was already showing was
+     * the one the form did not have.
+     *
+     * Anything the picker can answer, the picker answers.
+     */
+    const modal = read('src/components/inventory/QuickSellModal.tsx')
+    const chooser = modal.slice(modal.indexOf('const chooseCustomer'))
+    const pickerFill = chooser.indexOf('setBuyerFirst(shown.firstName)')
+    const fetchFill = chooser.indexOf('void sellerDetailsAction(id)')
+    expect(pickerFill).toBeGreaterThan(-1)
+    expect(pickerFill).toBeLessThan(fetchFill)
+    // And a failed fetch must leave what the picker gave.
+    expect(chooser.slice(0, 2000)).toContain('.catch(() => {')
   })
 
   it('shows the buyer block for somebody picked, not only somebody new', () => {
