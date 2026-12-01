@@ -2,41 +2,46 @@
 import { useState } from 'react'
 import { Copy, Send } from 'lucide-react'
 import { Button, useToast } from '@/components/ui'
-import { invoiceFilename, whatsappLink, whatsappNumber } from '@/lib/purchase-message'
+import { invoiceFilename, whatsappLink } from '@/lib/purchase-message'
 
 /**
- * Give the seller their copy, without leaving the page.
+ * Tell the team a watch came in, with the paperwork on the message.
  *
- * The purchase flow was written to end in a document — the invoice with
- * their identity behind it — and then left somebody to find a way of
- * actually handing it over. In Dubai that way is WhatsApp.
+ * Alex: "The copy and share functionality should be for our internal
+ * teams to get updates on each purchases with all information necessary
+ * and ID attachment and document attachment."
  *
- * Two buttons, because they are two different acts. Copy puts the words
- * on the clipboard for whoever is already in a chat. Send opens the
- * chat, on the seller where their number is known.
+ * So the message is the whole purchase and the attachments are the
+ * evidence: the self-billing invoice, which already carries the seller's
+ * identity document as its second page, and the photographs filed
+ * against the watches.
  *
- * What a web page can do with WhatsApp is fixed and worth being plain
- * about, because the difference decides the design:
+ * Two buttons, because they are two acts. Copy puts the note on the
+ * clipboard for somebody already in the group. Send opens WhatsApp with
+ * it typed, and hands over the files where the machine can.
  *
- *  - On a phone, `navigator.share` can hand the PDF itself to the share
- *    sheet with the message as its text. One tap, pick the chat, sent.
- *  - On a laptop there is no such thing. WhatsApp is not a share target
- *    and no site can attach a file to a chat. So the invoice downloads,
- *    the chat opens with the message already typed, and the file is
- *    dragged in — which is one drag more than anybody would like and is
- *    the floor.
+ * What a web page can do with WhatsApp is fixed, and the difference
+ * decides the design:
  *
- * The document carries somebody's identity paper, so neither path ever
- * sends it anywhere by itself: both end in a person choosing the chat.
+ *  - On a phone, `navigator.share` hands the files and the text to the
+ *    share sheet. One tap, pick the group, sent, documents and all.
+ *  - On a laptop there is no such thing, and no site can attach a file
+ *    to a chat. So the files download and the chat opens with the note
+ *    typed, and they are dragged in — one drag more than anybody would
+ *    like, and the floor.
+ *
+ * A group cannot be addressed by a link, by anybody, so neither path can
+ * send this anywhere by itself. A person always picks the destination,
+ * which is what makes it safe to put an identity document on it.
  */
-export function PurchaseShare({ purchaseId, invoiceNo, phone, message, selfBilled }: {
+export function PurchaseShare({ purchaseId, invoiceNo, message, selfBilled, imageIds }: {
   purchaseId: string
   invoiceNo: string | null
-  /** The seller's number, for opening the chat on them. */
-  phone: string | null
   message: string
-  /** False where the seller invoiced us: there is no document of ours to send. */
+  /** False where the seller invoiced us: there is no document of ours. */
   selfBilled: boolean
+  /** Photographs filed against the watches on this purchase. */
+  imageIds: string[]
 }) {
   const toast = useToast()
   const [busy, setBusy] = useState(false)
@@ -44,47 +49,66 @@ export function PurchaseShare({ purchaseId, invoiceNo, phone, message, selfBille
   const copy = async () => {
     try {
       await navigator.clipboard.writeText(message)
-      toast.success('Copied', 'Paste it into the chat.')
+      toast.success('Copied', 'Paste it into the group.')
     } catch {
       toast.error('Could not copy that', 'Select the text and copy it by hand.')
     }
   }
 
+  /**
+   * Everything worth sending, fetched as files.
+   *
+   * One failure does not stop the rest: a message with the invoice and
+   * no photographs is still the update, and a message with nothing
+   * attached still says a watch came in.
+   */
+  const gather = async (): Promise<File[]> => {
+    const files: File[] = []
+
+    if (selfBilled) {
+      const response = await fetch(`/api/purchases/${purchaseId}/invoice`).catch(() => null)
+      if (response?.ok) {
+        files.push(new File([await response.blob()], invoiceFilename(invoiceNo), {
+          type: 'application/pdf',
+        }))
+      }
+    }
+
+    // Capped, because a share sheet handed thirty photographs is a share
+    // sheet somebody closes.
+    for (const [index, id] of imageIds.slice(0, 6).entries()) {
+      const response = await fetch(`/api/images/${id}`).catch(() => null)
+      if (!response?.ok) continue
+      const blob = await response.blob()
+      const extension = blob.type.split('/')[1] ?? 'jpg'
+      files.push(new File([blob], `watch-${index + 1}.${extension}`, { type: blob.type }))
+    }
+
+    return files
+  }
+
   const send = async () => {
     setBusy(true)
     try {
-      /*
-       * The document first, because it is the thing being sent.
-       *
-       * Fetched rather than linked so the same bytes can go to the share
-       * sheet on a phone and to the downloads folder on a laptop.
-       */
-      let file: File | null = null
-      if (selfBilled) {
-        const response = await fetch(`/api/purchases/${purchaseId}/invoice`)
-        if (response.ok) {
-          const blob = await response.blob()
-          file = new File([blob], invoiceFilename(invoiceNo), { type: 'application/pdf' })
-        }
-      }
+      const files = await gather()
 
       const sharer = navigator as Navigator & {
         canShare?: (data: ShareData) => boolean
         share?: (data: ShareData) => Promise<void>
       }
-      if (file && sharer.share && sharer.canShare?.({ files: [file] })) {
-        await sharer.share({ files: [file], text: message })
+      if (files.length > 0 && sharer.share && sharer.canShare?.({ files })) {
+        await sharer.share({ files, text: message })
         return
       }
 
       /*
-       * No share sheet: download the invoice and open the chat.
+       * No share sheet: the files download and the chat opens.
        *
-       * Both, and in that order, so the file is already waiting by the
-       * time the chat has opened — the alternative is somebody typing a
-       * message and then going to look for the attachment.
+       * In that order, so they are already waiting by the time the chat
+       * is open — the alternative is somebody typing a message and then
+       * going to look for the attachments.
        */
-      if (file) {
+      for (const file of files) {
         const url = URL.createObjectURL(file)
         const link = document.createElement('a')
         link.href = url
@@ -92,16 +116,15 @@ export function PurchaseShare({ purchaseId, invoiceNo, phone, message, selfBille
         link.click()
         URL.revokeObjectURL(url)
       }
-      window.open(whatsappLink(phone, message), '_blank', 'noopener')
-      if (file) {
+      window.open(whatsappLink(message), '_blank', 'noopener')
+      if (files.length > 0) {
         toast.success(
-          'The invoice has downloaded',
-          'Drag it into the chat that just opened — a browser cannot attach it for you.',
+          `${files.length} file${files.length === 1 ? '' : 's'} downloaded`,
+          'Drag them into the chat that just opened — a browser cannot attach them for you.',
         )
       }
     } catch (error) {
-      // A share the person cancelled is not a failure and must not be
-      // reported as one.
+      // Somebody backing out of the share sheet has not hit an error.
       if ((error as Error)?.name === 'AbortError') return
       toast.error('That could not be sent', 'Open the invoice and send it by hand.')
     } finally {
@@ -121,9 +144,7 @@ export function PurchaseShare({ purchaseId, invoiceNo, phone, message, selfBille
         loading={busy}
         onClick={send}
       >
-        {/* Said plainly where there is nobody to open it on, so nobody
-            presses it expecting the seller's chat and gets a picker. */}
-        {whatsappNumber(phone) ? 'Send on WhatsApp' : 'Share on WhatsApp'}
+        Send to the team
       </Button>
     </>
   )

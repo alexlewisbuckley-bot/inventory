@@ -2,74 +2,151 @@ import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import {
-  invoiceFilename, purchaseMessage, whatsappLink, whatsappNumber,
+  invoiceFilename, purchaseBrief, whatsappLink, whatsappNumber,
 } from '@/lib/purchase-message'
 
 const read = (path: string) => readFileSync(join(process.cwd(), path), 'utf8')
 
-describe('the message a seller gets', () => {
-  const base = {
-    invoiceNo: '81',
-    sellerName: 'Jordan Fairweather',
-    lines: ['Rolex 126710BLRO SN: TEST0001'],
-    total: '210,000 AED',
-    businessName: 'One Street Watches',
-  }
+/*
+ * Invented throughout. The feature was specified from a real purchase
+ * and a real identity document, and this repository is public: nothing
+ * off either is here, and nothing off either should ever be added.
+ */
+const brief = {
+  invoiceNo: '81',
+  invoiceDate: '01/12/2026',
+  lines: [{
+    stockNo: 1744,
+    description: 'Richard Mille RM72-01',
+    serial: 'TEST0001',
+    amount: '306,500 AED',
+  }],
+  total: '306,500 AED',
+  paymentMethod: 'Bank transfer',
+  vatScheme: 'Margin scheme',
+  selfBilled: true,
+  supplierInvoiceNo: null,
+  sellerName: 'Jordan Fairweather',
+  sellerKind: 'INDIVIDUAL',
+  address: '22 Example Villas, Dubai, United Arab Emirates',
+  phone: '+971 50 123 4567',
+  email: 'jordan@example.com',
+  idKind: 'Emirates ID',
+  idNumber: '784-1990-1234567-1',
+  idExpiresOn: '2036-06-18',
+  tradeLicence: null,
+  taxNumber: null,
+  recordedBy: 'Alex Buckley',
+  attachments: ['the invoice with their ID', '3 photographs'],
+}
 
-  it('leads with their name, the invoice and the figure', () => {
-    const text = purchaseMessage(base)
-    expect(text).toContain('Hello Jordan Fairweather,')
-    expect(text).toContain('invoice 81')
-    expect(text).toContain('Rolex 126710BLRO SN: TEST0001')
-    expect(text).toContain('Total: 210,000 AED')
+describe('the note that goes to the team', () => {
+  it('answers what came in, what it cost and who from', () => {
+    /*
+     * Alex: "for our internal teams to get updates on each purchases
+     * with all information necessary". The test of it is whether
+     * somebody reading it in a group can answer the next question
+     * without opening anything.
+     */
+    const text = purchaseBrief(brief)
+    expect(text).toContain('PURCHASE · Invoice 81')
+    expect(text).toContain('Stock 1744 — Richard Mille RM72-01')
+    expect(text).toContain('Serial: TEST0001')
+    expect(text).toContain('Paid: 306,500 AED · Bank transfer')
+    expect(text).toContain('VAT: Margin scheme')
+    expect(text).toContain('Bought from: Jordan Fairweather')
+    expect(text).toContain('Recorded by: Alex Buckley')
   })
 
-  it('still reads properly with no invoice number and no name', () => {
-    // A purchase a company invoiced has no number of ours, and a walk-in
-    // may have given only a surname.
-    const text = purchaseMessage({ ...base, invoiceNo: null, sellerName: '' })
-    expect(text).toContain('Hello,')
-    expect(text).toContain('Here is your copy of the purchase from One Street Watches.')
-    expect(text).not.toContain('undefined')
-    expect(text).not.toContain('null')
+  it('carries the document the purchase was taken against', () => {
+    // A dealer has to be able to account for a second-hand purchase, and
+    // this is the message that says they can.
+    const text = purchaseBrief(brief)
+    expect(text).toContain('Emirates ID: 784-1990-1234567-1 (expires 2036-06-18)')
+    expect(text).toContain('22 Example Villas, Dubai, United Arab Emirates')
   })
 
-  it('names every watch on a purchase of several', () => {
-    const text = purchaseMessage({ ...base, lines: ['Rolex A', 'Rolex B', 'Rolex C'] })
-    for (const line of ['Rolex A', 'Rolex B', 'Rolex C']) expect(text).toContain(line)
+  it('says what is attached, and says when nothing is', () => {
+    /*
+     * The one thing a reader cannot check for themselves. "Nothing
+     * attached" is the sentence that gets somebody to go and look.
+     */
+    expect(purchaseBrief(brief)).toContain('Attached: the invoice with their ID, 3 photographs')
+    expect(purchaseBrief({ ...brief, attachments: [] }))
+      .toContain('Nothing attached')
+  })
+
+  it('leaves out what it has not got rather than printing it empty', () => {
+    // A note of dashes is a note nobody reads to the bottom of.
+    const bare = purchaseBrief({
+      ...brief,
+      phone: null, email: null, address: null, idNumber: null, recordedBy: null,
+    })
+    expect(bare).not.toContain('Phone:')
+    expect(bare).not.toContain('Email:')
+    expect(bare).not.toContain('Address:')
+    expect(bare).not.toContain('Emirates ID:')
+    expect(bare).not.toContain('null')
+    expect(bare).not.toContain('undefined')
+  })
+
+  it('says whose invoice it is', () => {
+    // Which decides whether anybody has to chase a document.
+    expect(purchaseBrief(brief)).toContain('Invoice: self-billed by us')
+    expect(purchaseBrief({ ...brief, selfBilled: false, supplierInvoiceNo: 'TR-9921' }))
+      .toContain('Invoice: theirs, TR-9921')
+  })
+
+  it('marks a company, and carries its paperwork', () => {
+    const company = purchaseBrief({
+      ...brief,
+      sellerKind: 'COMPANY',
+      sellerName: 'Boneta Trading',
+      tradeLicence: 'TL-123456',
+      taxNumber: 'TRN-100200300',
+    })
+    expect(company).toContain('Bought from: Boneta Trading (company)')
+    expect(company).toContain('Trade licence: TL-123456')
+    expect(company).toContain('TRN: TRN-100200300')
+  })
+
+  it('prices each watch where there are several, and not where there is one', () => {
+    /*
+     * On one watch the line price is the total, and saying it twice
+     * reads like a mistake somebody then checks.
+     */
+    const one = purchaseBrief(brief)
+    expect(one.match(/306,500 AED/g)).toHaveLength(1)
+
+    const several = purchaseBrief({
+      ...brief,
+      lines: [
+        { stockNo: 1, description: 'Rolex A', serial: null, amount: '100,000 AED' },
+        { stockNo: 2, description: 'Rolex B', serial: null, amount: '200,000 AED' },
+      ],
+      total: '300,000 AED',
+    })
+    expect(several).toContain('100,000 AED')
+    expect(several).toContain('200,000 AED')
+    expect(several).toContain('Paid: 300,000 AED')
   })
 })
 
-describe('opening the chat on the right person', () => {
-  it('reads a number however it was written', () => {
-    expect(whatsappNumber('+971 50 123 4567')).toBe('971501234567')
-    expect(whatsappNumber('00971501234567')).toBe('00971501234567')
+describe('getting it into WhatsApp', () => {
+  it('opens the picker, because a group has no address', () => {
+    // No link addresses a WhatsApp group — not even the Business API
+    // does — so the person always chooses where it goes.
+    expect(whatsappLink('hello')).toBe('https://wa.me/?text=hello')
   })
 
-  it('gives a local UAE mobile its country code', () => {
-    /*
-     * 050… is how it is written on a card in Dubai and is not dialable
-     * from WhatsApp, which wants the country. Only this one is assumed:
-     * any other local format cannot be guessed without getting it wrong.
-     */
+  it('escapes the note, which is twenty lines', () => {
+    // A raw newline truncates a URL, and this message is mostly newlines.
+    expect(whatsappLink('one\ntwo')).toContain('one%0Atwo')
+  })
+
+  it('still reads a number where one is given', () => {
     expect(whatsappNumber('0501234567')).toBe('971501234567')
-  })
-
-  it('treats something too short to be a number as no number', () => {
-    // Opening a chat on "123" is worse than offering the picker.
     expect(whatsappNumber('123')).toBeNull()
-    expect(whatsappNumber('')).toBeNull()
-    expect(whatsappNumber(null)).toBeNull()
-  })
-
-  it('falls back to the picker rather than a broken link', () => {
-    expect(whatsappLink(null, 'hello')).toBe('https://wa.me/?text=hello')
-    expect(whatsappLink('+971501234567', 'hello')).toBe('https://wa.me/971501234567?text=hello')
-  })
-
-  it('escapes the message, which has newlines in it', () => {
-    // A raw newline in a URL truncates it, and the message is six lines.
-    expect(whatsappLink(null, 'one\ntwo')).toContain('one%0Atwo')
   })
 
   it('names the file after the invoice', () => {
@@ -78,35 +155,38 @@ describe('opening the chat on the right person', () => {
   })
 })
 
-describe('how the document actually travels', () => {
+describe('what travels with the note', () => {
   const component = read('src/components/inventory/PurchaseShare.tsx')
 
-  it('hands the file to the share sheet where there is one', () => {
-    // One tap on a phone: pick the chat and it is sent, with the message
-    // riding along as the text.
-    expect(component).toContain('sharer.canShare?.({ files: [file] })')
-    expect(component).toContain('await sharer.share({ files: [file], text: message })')
+  it('gathers the invoice and the photographs', () => {
+    // "ID attachment and document attachment": the invoice already
+    // carries the seller's document as its second page.
+    expect(component).toContain("await fetch(`/api/purchases/${purchaseId}/invoice`)")
+    expect(component).toContain("await fetch(`/api/images/${id}`)")
+  })
+
+  it('does not let one missing file stop the rest', () => {
+    // A note with the invoice and no photographs is still the update.
+    expect(component).toContain("if (!response?.ok) continue")
+  })
+
+  it('caps the photographs', () => {
+    // A share sheet handed thirty pictures is a share sheet somebody
+    // closes.
+    expect(component).toContain('imageIds.slice(0, 6)')
+  })
+
+  it('hands everything to the share sheet where there is one', () => {
+    expect(component).toContain('sharer.canShare?.({ files })')
+    expect(component).toContain('await sharer.share({ files, text: message })')
   })
 
   it('downloads and opens the chat where there is not', () => {
-    /*
-     * No site can attach a file to a WhatsApp chat on a laptop. The
-     * invoice downloads and the chat opens with the message typed, which
-     * is one drag short of automatic and is the floor.
-     */
     expect(component).toContain('link.download = file.name')
-    expect(component).toContain("window.open(whatsappLink(phone, message), '_blank', 'noopener')")
-    expect(component).toContain("'The invoice has downloaded'")
+    expect(component).toContain("window.open(whatsappLink(message), '_blank', 'noopener')")
   })
 
   it('never treats a cancelled share as a failure', () => {
-    // Somebody backing out of the share sheet has not hit an error.
     expect(component).toContain("if ((error as Error)?.name === 'AbortError') return")
-  })
-
-  it('fetches no document where we did not write one', () => {
-    // A company that invoiced us has its own paperwork; there is nothing
-    // of ours to send, and the message goes alone.
-    expect(component).toContain('if (selfBilled) {')
   })
 })

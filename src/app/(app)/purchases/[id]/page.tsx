@@ -1,24 +1,25 @@
 import type { Metadata } from 'next'
 import Link from 'next/link'
 import { notFound } from 'next/navigation'
-import { and, asc, eq, isNull } from 'drizzle-orm'
+import { and, asc, eq, inArray, isNull } from 'drizzle-orm'
 import { requireCapability } from '@/server/auth/session'
 import { can } from '@/lib/permissions'
 import { db } from '@/server/db/client'
 import {
-  customers, supplierDocuments, watchPurchaseLines, watchPurchases, watches,
+  brands, customers, supplierDocuments, users, watchImages, watchPurchaseLines,
+  watchPurchases, watches,
 } from '@/server/db/schema'
 import { PageHeader } from '@/components/layout/PageHeader'
 import { Card, CardBody, CardHeader, LinkButton } from '@/components/ui'
 import {
-  PAYMENT_METHOD_LABELS, VAT_SCHEME_LABELS,
-  type CurrencyCode, type PaymentMethod, type VatScheme,
+  ID_DOCUMENT_KIND_LABELS, PAYMENT_METHOD_LABELS, VAT_SCHEME_LABELS,
+  type CurrencyCode, type IdDocumentKind, type PaymentMethod, type VatScheme,
 } from '@/lib/enums'
 import { formatCurrency } from '@/lib/currency'
 import { describeWatch, invoiceDate, invoiceMoney } from '@/lib/purchase-invoice'
 import { DeletePurchase } from '@/components/inventory/DeletePurchase'
 import { PurchaseShare } from '@/components/inventory/PurchaseShare'
-import { purchaseMessage } from '@/lib/purchase-message'
+import { purchaseBrief } from '@/lib/purchase-message'
 
 export const metadata: Metadata = { title: 'Purchase' }
 export const dynamic = 'force-dynamic'
@@ -58,9 +59,18 @@ export default async function PurchasePage({ params }: { params: { id: string } 
     country: customers.country,
     phone: customers.phone,
     email: customers.email,
+    // The document the purchase was taken against, which an internal
+    // update is largely about.
+    idKind: customers.idKind,
+    idNumber: customers.idNumber,
+    idExpiresOn: customers.idExpiresOn,
+    recordedBy: users.name,
   })
     .from(watchPurchases)
     .innerJoin(customers, eq(customers.id, watchPurchases.customerId))
+    // Left: a purchase whose author has since been removed is still a
+    // purchase, and an inner join would make the page disappear.
+    .leftJoin(users, eq(users.id, watchPurchases.createdById))
     .where(and(eq(watchPurchases.id, params.id), isNull(watchPurchases.deletedAt)))
     .limit(1)
 
@@ -72,12 +82,27 @@ export default async function PurchasePage({ params }: { params: { id: string } 
     stockNo: watches.stockNo,
     model: watches.model,
     serial: watches.serial,
+    brandName: brands.name,
     amount: watchPurchaseLines.amount,
   })
     .from(watchPurchaseLines)
     .innerJoin(watches, eq(watches.id, watchPurchaseLines.watchId))
+    .innerJoin(brands, eq(brands.id, watches.brandId))
     .where(eq(watchPurchaseLines.purchaseId, params.id))
     .orderBy(asc(watchPurchaseLines.sortOrder))
+
+  /*
+   * The photographs taken when it came in, to go on the message.
+   *
+   * Only where there are watches to have them, and only their ids — the
+   * bytes are fetched by the browser from the route that already serves
+   * every other picture in the application.
+   */
+  const photographs = lines.length === 0 ? [] : await db
+    .select({ id: watchImages.id })
+    .from(watchImages)
+    .where(inArray(watchImages.watchId, lines.map((line) => line.watchId)))
+    .orderBy(asc(watchImages.sortOrder))
 
   /*
    * Whether there is an ID to go behind the invoice.
@@ -114,18 +139,40 @@ export default async function PurchasePage({ params }: { params: { id: string } 
             <PurchaseShare
               purchaseId={purchase.id}
               invoiceNo={purchase.invoiceNo}
-              phone={purchase.phone}
               selfBilled={purchase.selfBilled}
-              message={purchaseMessage({
+              imageIds={photographs.map((photo) => photo.id)}
+              message={purchaseBrief({
                 invoiceNo: purchase.invoiceNo,
-                sellerName: person || seller,
-                // The page's own line list has no brand on it; the model
-                // and serial are what identify the piece anyway.
-                lines: lines.map((line) => describeWatch({
-                  brand: '', model: line.model, serial: line.serial,
+                invoiceDate: invoiceDate(purchase.invoiceDate),
+                lines: lines.map((line) => ({
+                  stockNo: line.stockNo,
+                  description: [line.brandName, line.model].filter(Boolean).join(' '),
+                  serial: line.serial,
+                  amount: invoiceMoney(line.amount, purchase.currency),
                 })),
                 total: invoiceMoney(purchase.amount, purchase.currency),
-                businessName: 'One Street Watches',
+                paymentMethod: PAYMENT_METHOD_LABELS[purchase.paymentMethod as PaymentMethod],
+                vatScheme: VAT_SCHEME_LABELS[purchase.vatScheme as VatScheme],
+                selfBilled: purchase.selfBilled,
+                supplierInvoiceNo: purchase.supplierInvoiceNo,
+                sellerName: seller,
+                sellerKind: purchase.sellerKind,
+                address: [purchase.addressLine1, purchase.city, purchase.country]
+                  .filter(Boolean).join(', ') || null,
+                phone: purchase.phone,
+                email: purchase.email,
+                idKind: purchase.idKind ? ID_DOCUMENT_KIND_LABELS[purchase.idKind as IdDocumentKind] : null,
+                idNumber: purchase.idNumber,
+                idExpiresOn: purchase.idExpiresOn,
+                tradeLicence: purchase.tradeLicence,
+                taxNumber: purchase.taxNumber,
+                recordedBy: purchase.recordedBy,
+                attachments: [
+                  purchase.selfBilled ? 'the invoice with their ID' : null,
+                  photographs.length > 0
+                    ? `${photographs.length} photograph${photographs.length === 1 ? '' : 's'}`
+                    : null,
+                ].filter(Boolean) as string[],
               })}
             />
             {/*
