@@ -1,5 +1,6 @@
 import { and, isNull, sql, type SQL } from 'drizzle-orm'
-import { sales } from './schema'
+import type { AnyColumn } from 'drizzle-orm'
+import { customers, sales } from './schema'
 
 /**
  * A sale that still counts.
@@ -13,6 +14,37 @@ import { sales } from './schema'
  */
 export function liveSale(): SQL {
   return and(isNull(sales.deletedAt), isNull(sales.voidedAt))!
+}
+
+/**
+ * What a ledger row calls the buyer.
+ *
+ * The account's name where the row is filed against one, and whatever was
+ * typed on the day where it is not.
+ *
+ * Here rather than in one repository because there are three ledgers and
+ * they each had their own answer. Every row on the sales screen carries a
+ * name from a different column — a sale's `customerName`, a brokered
+ * deal's `soldTo`, a buy-back's `customerName` — all of them free text
+ * saved at the moment of recording. So one buyer read differently
+ * depending on which kind of deal the row was and who was at the
+ * keyboard: Alex had a single account in the book and a ledger showing
+ * his sale under his name and his commission under his company's.
+ *
+ * Fixing that for sales alone was fixing a third of it, which is how he
+ * came to report the same fault twice. One rule, passed the column to
+ * fall back to.
+ *
+ * The typed name is not lost: it stays on the row and is still what the
+ * correction dialog opens on. It is simply no longer what the ledger
+ * prints when the book knows better.
+ */
+export function buyerName(fallback: AnyColumn | SQL) {
+  return sql<string | null>`coalesce(
+    nullif(trim(coalesce(${customers.firstName}, '') || ' ' || coalesce(${customers.lastName}, '')), ''),
+    nullif(trim(coalesce(${customers.company}, '')), ''),
+    ${fallback}
+  )`
 }
 
 /**

@@ -257,6 +257,54 @@ export async function linkCustomer(
 }
 
 /**
+ * Write what was just learned onto their record, into blanks only.
+ *
+ * Every screen that names a customer also collects things about them —
+ * a phone number at the counter, an address for a delivery — and before
+ * this, picking somebody from the book threw all of it away: the sale
+ * knew the buyer's phone number and the buyer's record stayed empty.
+ *
+ * Only blanks, and only what was given. A form that does not ask for
+ * somebody's address must not erase their address, and writing the whole
+ * form over the record does exactly that for every field it has no box
+ * for. A blank means "not asked", never "no longer true" — the same rule
+ * the purchase screen has always followed.
+ */
+export async function fillCustomerBlanks(
+  customerId: string,
+  given: {
+    email?: string | null
+    phone?: string | null
+    addressLine1?: string | null
+    addressLine2?: string | null
+    city?: string | null
+    postcode?: string | null
+    country?: string | null
+    company?: string | null
+  },
+): Promise<void> {
+  const [existing] = await db.select().from(customers)
+    .where(eq(customers.id, customerId)).limit(1)
+  if (!existing) return
+
+  const patch: Record<string, string> = {}
+  for (const [field, value] of Object.entries(given)) {
+    const offered = value?.trim()
+    if (!offered) continue
+    const held = (existing as Record<string, unknown>)[field]
+    if (held !== null && held !== undefined && String(held).trim() !== '') continue
+    patch[field] = offered
+  }
+
+  if (Object.keys(patch).length === 0) return
+  await db.update(customers).set({ ...patch, updatedAt: new Date() })
+    .where(eq(customers.id, customerId))
+  logger.info('customer record completed from a deal', {
+    customerId, fields: Object.keys(patch),
+  })
+}
+
+/**
  * Names in the ledger that belong to nobody.
  *
  * Everything above stops the book filling with loose text from here on.

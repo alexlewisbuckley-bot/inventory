@@ -16,7 +16,9 @@ import { RATE_SCALE, toBase, type RateTable } from '@/lib/currency'
 import { getRateTable } from './fx-service'
 import { logger } from '@/lib/logger'
 import { splitName } from '@/lib/customer-matching'
-import { findInBook, linkCustomer, markTrade, type BookDetails } from './customer-book'
+import {
+  fillCustomerBlanks, findInBook, linkCustomer, markTrade, type BookDetails,
+} from './customer-book'
 import { resolveSource } from './trade-source'
 import {
   BASE_CURRENCY, PRODUCT_TYPE_NOUNS, WATCH_STATUS_LABELS,
@@ -757,7 +759,30 @@ export async function amendSale(input: SaleAmendInput, actor: SessionUser): Prom
  * buyer" would put somebody in the book who cannot be contacted.
  */
 async function resolveBuyer(input: SaleCreateInput, actor: SessionUser): Promise<string | null> {
-  if (input.customerId) return input.customerId
+  /*
+   * What the till learned, for whichever customer this turns out to be.
+   *
+   * Gathered up here because there are two ways to arrive at an existing
+   * record — picked explicitly, or matched from what was typed — and the
+   * first of them returns immediately. Filling blanks on only the second
+   * meant the common case, choosing somebody from the list, went on
+   * throwing the buyer's phone number away.
+   */
+  const learned = {
+    email: input.customerEmail,
+    phone: input.customerPhone,
+    company: input.customerCompany,
+    addressLine1: input.buyerAddressLine1,
+    addressLine2: input.buyerAddressLine2,
+    city: input.buyerCity,
+    postcode: input.buyerPostcode,
+    country: input.buyerCountry ?? input.customerCountry,
+  }
+
+  if (input.customerId) {
+    await fillCustomerBlanks(input.customerId, learned)
+    return input.customerId
+  }
 
   const given = { first: input.buyerFirstName?.trim() ?? '', last: input.buyerLastName?.trim() ?? '' }
   const typed = splitName(input.customerName)
@@ -789,6 +814,8 @@ async function resolveBuyer(input: SaleCreateInput, actor: SessionUser): Promise
   const found = await findInBook(details)
   if (found) {
     if (trade) await markTrade(found, actor)
+    // Blanks only, so a sale that did not ask for an address never erases one.
+    await fillCustomerBlanks(found, learned)
     return found
   }
 

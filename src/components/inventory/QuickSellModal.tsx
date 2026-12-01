@@ -6,6 +6,7 @@ import {
   useToast, useCurrency,
 } from '@/components/ui'
 import { recordSaleAction } from '@/app/actions/watches'
+import { sellerDetailsAction } from '@/app/actions/customer-book'
 import { quickCreateCustomerAction } from '@/app/actions/crm'
 import { IdDocumentUpload, uploadIdDocument } from '@/components/crm/IdDocumentUpload'
 import { formatMoneyInput, formatPct, parseMoneyInput } from '@/lib/money'
@@ -173,6 +174,22 @@ export function QuickSellModal({
     setCustomerCompany(customer.company ?? '')
     setCustomerEmail(customer.email ?? '')
     setCustomerPhone(customer.phone ?? '')
+    /*
+     * The rest of what the book holds, which this list does not carry.
+     *
+     * Their name, address and the document their record was opened on
+     * are what the sale needs and what the dropdown does not have room
+     * for, so they are fetched once a person is actually chosen.
+     */
+    void sellerDetailsAction(id).then((result) => {
+      if (!result.ok || !result.details) return
+      const d = result.details
+      setBuyerFirst((current) => current || d.firstName)
+      setBuyerLast((current) => current || d.lastName)
+      setBuyerLine1((current) => current || d.addressLine1)
+      setBuyerCity((current) => current || d.city)
+      setBuyerCountry((current) => current || d.country)
+    })
     // The channel follows the customer: a dealer is a trade sale, and having
     // to remember to change it is how the split between the two lines of
     // business quietly stops being true.
@@ -388,13 +405,39 @@ export function QuickSellModal({
           )}
         </div>
 
-        {(newBuyer || (!customerId && (buyerFirst || buyerLast || customerEmail))) && (
+        {/*
+          * Shown for somebody picked as well as somebody new.
+          *
+          * It used to appear only while adding a buyer, so choosing an
+          * existing customer hid every box — and a sale to a known
+          * customer captured nothing beyond their name, even when the
+          * person at the till had their phone number in front of them.
+          * Alex: "Mark as sold still doesn't capture the information we
+          * need."
+          *
+          * What is typed here only ever fills blanks on their record. A
+          * sale is not the place to overwrite an address somebody else
+          * confirmed.
+          */}
+        {(newBuyer || customerId || buyerFirst || buyerLast || customerEmail) && (
           <div className="mt-4 rounded-md border border-line-subtle bg-surface-subtle/60 p-4">
             <p className="mb-3 flex items-center gap-2 text-caption font-semibold text-content-primary">
               <UserPlus className="h-4 w-4 text-content-accent" aria-hidden />
-              Adding {channel === 'TRADE' ? 'this dealer' : 'this buyer'} to the customer book
+              {customerId
+                ? 'From the customer book — anything blank here is saved against them'
+                : `Adding ${channel === 'TRADE' ? 'this dealer' : 'this buyer'} to the customer book`}
             </p>
 
+            {/*
+              * Only while a record is being made.
+              *
+              * These three decide how a customer is opened, and for
+              * somebody already in the book they decide nothing: what is
+              * typed here only ever fills blanks, and a tier or a lead
+              * source is never blank. Showing a control that cannot take
+              * effect is how a screen comes to lie about what it does.
+              */}
+            {!customerId && (
             <SegmentedField
               name="buyerType"
               label="Which side of the business"
@@ -410,6 +453,7 @@ export function QuickSellModal({
                 description: CUSTOMER_TYPE_DESCRIPTIONS[type],
               }))}
             />
+            )}
 
             <div className="grid gap-4 sm:grid-cols-2">
               <TextField
@@ -448,18 +492,22 @@ export function QuickSellModal({
                 placeholder="Optional"
                 error={errors.customerPhone}
               />
-              <SelectField
-                label="Tier"
-                value={buyerTier}
-                onChange={(e) => setBuyerTier(e.target.value)}
-                options={CUSTOMER_TIERS.map((tier) => ({ value: tier, label: CUSTOMER_TIER_LABELS[tier] }))}
-              />
-              <SelectField
-                label="Where they came from"
-                value={buyerSource}
-                onChange={(e) => setBuyerSource(e.target.value)}
-                options={LEAD_SOURCES.map((source) => ({ value: source, label: LEAD_SOURCE_LABELS[source] }))}
-              />
+              {!customerId && (
+                <>
+                  <SelectField
+                    label="Tier"
+                    value={buyerTier}
+                    onChange={(e) => setBuyerTier(e.target.value)}
+                    options={CUSTOMER_TIERS.map((tier) => ({ value: tier, label: CUSTOMER_TIER_LABELS[tier] }))}
+                  />
+                  <SelectField
+                    label="Where they came from"
+                    value={buyerSource}
+                    onChange={(e) => setBuyerSource(e.target.value)}
+                    options={LEAD_SOURCES.map((source) => ({ value: source, label: LEAD_SOURCE_LABELS[source] }))}
+                  />
+                </>
+              )}
             </div>
 
             {/* Where they live and who they are.

@@ -5,7 +5,7 @@ import { recordAudit } from './audit'
 import { newId } from '@/lib/ids'
 import { NotFoundError, ValidationError } from '@/lib/errors'
 import { logger } from '@/lib/logger'
-import { linkCustomer } from './customer-book'
+import { fillCustomerBlanks, linkCustomer } from './customer-book'
 import type { SessionUser } from '../auth/session'
 
 /**
@@ -178,37 +178,15 @@ export async function resolveSource(input: SourceInput, actor: SessionUser): Pro
    * what writing the whole form over the record would do. A blank here
    * means "not asked", exactly as it does on the purchase screen.
    */
-  await fillBlanks(customerId, input)
+  await fillCustomerBlanks(customerId, {
+    email: input.customerEmail,
+    phone: input.customerPhone,
+    addressLine1: input.customerAddressLine1,
+    city: input.customerCity,
+    country: input.customerCountry,
+  })
 
   return { supplierId: await privateSellerFor(customerId, actor), customerId }
-}
-
-/** Only what was given, and only where the record has nothing. */
-async function fillBlanks(customerId: string, input: SourceInput): Promise<void> {
-  const [existing] = await db.select().from(customers)
-    .where(eq(customers.id, customerId)).limit(1)
-  if (!existing) return
-
-  const offered: Array<[keyof typeof customers.$inferSelect, string | null | undefined]> = [
-    ['email', input.customerEmail],
-    ['phone', input.customerPhone],
-    ['addressLine1', input.customerAddressLine1],
-    ['city', input.customerCity],
-    ['country', input.customerCountry],
-  ]
-
-  const patch: Record<string, string> = {}
-  for (const [field, value] of offered) {
-    const given = value?.trim()
-    if (!given) continue
-    const held = (existing as Record<string, unknown>)[field]
-    if (held !== null && held !== undefined && String(held).trim() !== '') continue
-    patch[field] = given
-  }
-
-  if (Object.keys(patch).length === 0) return
-  await db.update(customers).set({ ...patch, updatedAt: new Date() })
-    .where(eq(customers.id, customerId))
 }
 
 /**

@@ -1,6 +1,8 @@
 import { and, desc, eq, gte, inArray, isNull, lte, sql } from 'drizzle-orm'
 import { db, withTransaction } from '../db/client'
-import { brands, brokerages, buybackCharges, buybacks, sales, salesPeople, watches } from '../db/schema'
+import {
+  brands, brokerages, buybackCharges, buybacks, customers, sales, salesPeople, watches,
+} from '../db/schema'
 import { newId } from '@/lib/ids'
 import { recordAudit } from './audit'
 import { ConflictError, ForbiddenError, NotFoundError } from '@/lib/errors'
@@ -9,6 +11,7 @@ import { BASE_CURRENCY, type CurrencyCode, type SaleChannel } from '@/lib/enums'
 import { can } from '@/lib/permissions'
 import { diff } from '@/lib/diff'
 import { linkCustomer } from './customer-book'
+import { buyerName } from '../db/predicates'
 import { saleMoney } from './watch-service'
 import type { BrokerageAmendInput } from '@/lib/validation'
 import { RATE_SCALE, type RateTable } from '@/lib/currency'
@@ -375,7 +378,16 @@ export async function listBrokerages(
       id: brokerages.id,
       description: brokerages.description,
       soldFor: brokerages.soldFor,
-      soldTo: brokerages.soldTo,
+      /*
+       * The account's name where the deal is filed against one.
+       *
+       * `soldTo` is free text typed at the moment of recording, so the
+       * same buyer read one way on his sale and another on his
+       * commission. The same rule the sales ledger uses, from the same
+       * place, because fixing it in one of the three was what made it
+       * look fixed while the fault was still on screen.
+       */
+      soldTo: buyerName(brokerages.soldTo),
       // The account behind the name, so a brokered buyer opens like any other.
       customerId: brokerages.customerId,
       brokeredOn: brokerages.brokeredOn,
@@ -401,6 +413,8 @@ export async function listBrokerages(
     .leftJoin(salesPeople, eq(salesPeople.id, brokerages.soldById))
     .leftJoin(watches, eq(watches.id, brokerages.watchId))
     .leftJoin(brands, eq(brands.id, watches.brandId))
+    // Left: a fee with nobody filed against it is still a fee.
+    .leftJoin(customers, eq(customers.id, brokerages.customerId))
     .where(and(...window))
     .orderBy(desc(brokerages.brokeredOn))
     .limit(limit)

@@ -9,17 +9,35 @@ describe('what the ledger calls the buyer', () => {
 
   it('prefers the account over whatever was typed that day', () => {
     /*
-     * `sales.customerName` is free text saved per sale, so the same person
-     * read differently on every row depending on who was at the keyboard:
-     * Alex found one sale under a man's name and the rest under his
-     * company's, with nothing to say they were one buyer.
-     *
-     * The typed name is the fallback, not the answer.
+     * The typed name is free text saved at the moment of recording, so
+     * the same person read differently on every row depending on who was
+     * at the keyboard. It is the fallback, not the answer.
      */
-    const expr = repo.slice(repo.indexOf('const BUYER_NAME'), repo.indexOf('export async function findSales'))
+    const predicates = read('src/server/db/predicates.ts')
+    const expr = predicates.slice(predicates.indexOf('export function buyerName'))
     expect(expr).toContain('coalesce(')
-    expect(expr.indexOf('customers.firstName')).toBeLessThan(expr.indexOf('sales.customerName'))
-    expect(expr.indexOf('customers.company')).toBeLessThan(expr.indexOf('sales.customerName'))
+    expect(expr.indexOf('customers.firstName')).toBeLessThan(expr.indexOf('${fallback}'))
+    expect(expr.indexOf('customers.company')).toBeLessThan(expr.indexOf('${fallback}'))
+  })
+
+  it('answers the same way on all three ledgers', () => {
+    /*
+     * The regression this exists to stop, because it already happened.
+     *
+     * The sales screen is three ledgers merged, and each carried its own
+     * free-text name column — a sale's `customerName`, a brokered deal's
+     * `soldTo`, a buy-back's `customerName`. Fixing sales alone fixed a
+     * third of it, so Alex had one account in the book and still saw his
+     * sale under his name and his commission under his company's, and
+     * reported the same fault twice.
+     */
+    expect(repo).toContain('buyerName(sales.customerName)')
+    const brokerage = read('src/server/services/brokerage-service.ts')
+    expect(brokerage).toContain('buyerName(brokerages.soldTo)')
+    expect(brokerage).toContain('.leftJoin(customers, eq(customers.id, brokerages.customerId))')
+    const buyback = read('src/server/services/buyback-service.ts')
+    expect(buyback).toContain('buyerName(buybacks.customerName)')
+    expect(buyback).toContain('.leftJoin(customers, eq(customers.id, buybacks.customerId))')
   })
 
   it('joins the book without dropping the unfiled rows', () => {
@@ -123,5 +141,54 @@ describe('filing a buyer after the fact', () => {
   it('files the corrected buyer on a commission too', () => {
     const service = read('src/server/services/brokerage-service.ts')
     expect(service).toContain('patch.customerId = await linkCustomer({ fullName: patch.soldTo, trade: true }, actor)')
+  })
+})
+
+describe('what a sale learns about the buyer', () => {
+  const service = read('src/server/services/watch-service.ts')
+  const resolver = service.slice(
+    service.indexOf('async function resolveBuyer'),
+    service.indexOf('Which statuses a watch can move to from where it is now'),
+  )
+
+  it('completes the record for a customer picked from the list', () => {
+    /*
+     * The trap, and it caught me: there are two ways to reach an existing
+     * record — picked explicitly, or matched from what was typed — and
+     * the first returns immediately. Filling blanks on only the second
+     * left the common case, choosing somebody from the list, throwing the
+     * buyer's phone number away. A real sale against a real record is
+     * what found it; the types were perfectly happy.
+     */
+    const early = resolver.slice(0, resolver.indexOf('const found'))
+    expect(early).toContain('await fillCustomerBlanks(input.customerId, learned)')
+    expect(resolver).toContain('await fillCustomerBlanks(found, learned)')
+  })
+
+  it('gathers what was learned once, so the two paths cannot disagree', () => {
+    const learned = resolver.slice(resolver.indexOf('const learned = {'))
+    for (const field of ['phone', 'addressLine1', 'city', 'postcode', 'country']) {
+      expect(learned.slice(0, 400)).toContain(`${field}:`)
+    }
+  })
+
+  it('never overwrites what the record already holds', () => {
+    // A sale is not the place to replace an address somebody else
+    // confirmed, and the form has no way of knowing it is wrong.
+    const book = read('src/server/services/customer-book.ts')
+    const fill = book.slice(book.indexOf('export async function fillCustomerBlanks'))
+    expect(fill).toContain("if (held !== null && held !== undefined && String(held).trim() !== '') continue")
+    expect(fill).toContain('if (Object.keys(patch).length === 0) return')
+  })
+
+  it('shows the buyer block for somebody picked, not only somebody new', () => {
+    /*
+     * It appeared only while adding a buyer, so choosing an existing
+     * customer hid every box — and a sale to a known customer captured
+     * nothing beyond their name.
+     */
+    const modal = read('src/components/inventory/QuickSellModal.tsx')
+    expect(modal).toContain('{(newBuyer || customerId || buyerFirst || buyerLast || customerEmail) && (')
+    expect(modal).toContain('From the customer book — anything blank here is saved against them')
   })
 })

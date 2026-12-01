@@ -1,6 +1,6 @@
 import { and, asc, count, desc, eq, gte, inArray, isNull, like, lte, or, sql, type SQL } from 'drizzle-orm'
 import { db } from '../db/client'
-import { liveSale } from '../db/predicates'
+import { buyerName, liveSale } from '../db/predicates'
 import { brands, customers, locations, sales, salesPeople, suppliers, users, watches } from '../db/schema'
 import { filtersToSql, type ColumnMap } from './filter-sql'
 import { SALE_FIELDS, type FilterClause } from '@/lib/filters'
@@ -191,30 +191,6 @@ async function invoiceLineCounts(references: string[]): Promise<Map<string, numb
  */
 const NORMALISED_INVOICE_NO = sql<string>`upper(regexp_replace(btrim(${sales.invoiceNo}), '[\s_]+', '', 'g'))`
 
-/**
- * What the ledger calls the buyer.
- *
- * The account's name where the sale is filed against one, and what was
- * typed on the day where it is not.
- *
- * `sales.customerName` is free text saved per sale, so the same person
- * read differently on every row depending on who was at the keyboard and
- * what they felt like typing: Alex found one sale under a man's name and
- * the rest under his company's, with nothing to say they were the same
- * buyer. A name on a sale is a record of what was written on the invoice;
- * it is not an answer to "who bought this", and the ledger was asking it
- * the wrong question.
- *
- * The typed name is not lost — it is still on the sale and still what the
- * correction dialog opens on. It is simply no longer what the column
- * prints when the book knows better.
- */
-const BUYER_NAME = sql<string | null>`coalesce(
-  nullif(trim(coalesce(${customers.firstName}, '') || ' ' || coalesce(${customers.lastName}, '')), ''),
-  nullif(trim(coalesce(${customers.company}, '')), ''),
-  ${sales.customerName}
-)`
-
 export async function findSales(query: SaleQuery) {
   const page = Math.max(1, query.page ?? 1)
   const perPage = Math.min(200, query.perPage ?? 25)
@@ -225,7 +201,7 @@ export async function findSales(query: SaleQuery) {
       id: sales.id, invoiceNo: sales.invoiceNo, saleDate: sales.saleDate,
       amountUsd: sales.saleAmountUsd, amountGbp: sales.saleAmountGbp,
       profitUsd: sales.profitUsd, profitGbp: sales.profitGbp, marginBps: sales.marginBps,
-      channel: sales.channel, customerName: BUYER_NAME,
+      channel: sales.channel, customerName: buyerName(sales.customerName),
       customerId: sales.customerId,
       saleAmount: sales.saleAmount, saleCurrency: sales.saleCurrency,
       paymentStatus: sales.paymentStatus, deliveryStatus: sales.deliveryStatus,
