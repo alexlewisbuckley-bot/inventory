@@ -145,7 +145,6 @@ export default async function PurchasePage({ params }: { params: { id: string } 
                 invoiceNo: purchase.invoiceNo,
                 invoiceDate: invoiceDate(purchase.invoiceDate),
                 lines: lines.map((line) => ({
-                  stockNo: line.stockNo,
                   description: [line.brandName, line.model].filter(Boolean).join(' '),
                   serial: line.serial,
                   amount: invoiceMoney(line.amount, purchase.currency),
