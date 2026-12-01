@@ -3,6 +3,8 @@ import { useState } from 'react'
 import { Copy, Send } from 'lucide-react'
 import { Button, useToast } from '@/components/ui'
 import { invoiceFilename, whatsappLink } from '@/lib/purchase-message'
+import { copyText } from '@/lib/copy-text'
+import { Modal } from '@/components/ui'
 
 /**
  * Tell the team a watch came in, with the paperwork on the message.
@@ -45,14 +47,22 @@ export function PurchaseShare({ purchaseId, invoiceNo, message, selfBilled, imag
 }) {
   const toast = useToast()
   const [busy, setBusy] = useState(false)
+  const [fallback, setFallback] = useState(false)
 
   const copy = async () => {
-    try {
-      await navigator.clipboard.writeText(message)
+    if (await copyText(message)) {
       toast.success('Copied', 'Paste it into the group.')
-    } catch {
-      toast.error('Could not copy that', 'Select the text and copy it by hand.')
+      return
     }
+    /*
+     * Never a dead end.
+     *
+     * A browser that will not let a page touch the clipboard is a
+     * browser somebody is still standing in front of, and the note is
+     * the thing they came for. So it goes on screen, selected, for them
+     * to copy the way they always could.
+     */
+    setFallback(true)
   }
 
   /**
@@ -134,6 +144,30 @@ export function PurchaseShare({ purchaseId, invoiceNo, message, selfBilled, imag
 
   return (
     <>
+      {/*
+        * The note itself, when the clipboard is not available.
+        *
+        * Opened already selected, so it is one keystroke from copied —
+        * which is what the button promised and could not deliver.
+        */}
+      {fallback && (
+        <Modal
+          open
+          onClose={() => setFallback(false)}
+          title="Copy this"
+          description="Your browser would not let the page use the clipboard, so here it is to copy by hand."
+          size="md"
+        >
+          <textarea
+            readOnly
+            rows={16}
+            value={message}
+            ref={(node) => node?.select()}
+            className="w-full rounded-md border border-line-subtle bg-surface-subtle p-3 font-mono text-caption text-content-primary"
+          />
+        </Modal>
+      )}
+
       <Button variant="ghost" size="sm" icon={<Copy className="h-4 w-4" />} onClick={copy}>
         Copy
       </Button>
