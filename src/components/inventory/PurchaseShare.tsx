@@ -49,9 +49,26 @@ export function PurchaseShare({ purchaseId, invoiceNo, message, selfBilled, imag
   const [busy, setBusy] = useState(false)
   const [fallback, setFallback] = useState(false)
 
+  /** Whether there is anything the other button could attach. */
+  const hasDocuments = selfBilled || imageIds.length > 0
+
   const copy = async () => {
     if (await copyText(message)) {
-      toast.success('Copied', 'Paste it into the group.')
+      /*
+       * Said every time, because it is the thing somebody assumes.
+       *
+       * Alex copied this and asked why the ID and the invoice had not
+       * come with it. A clipboard carries one thing, and no browser can
+       * put a PDF on it in a form WhatsApp will take — the documents go
+       * by the other button, and the only way anybody learns that is if
+       * this says so.
+       */
+      toast.success(
+        'The note is copied',
+        hasDocuments
+          ? 'Words only — use Send to the team to include the invoice and photographs.'
+          : 'Words only. There is no invoice or photograph on this purchase.',
+      )
       return
     }
     /*
@@ -99,6 +116,25 @@ export function PurchaseShare({ purchaseId, invoiceNo, message, selfBilled, imag
 
   const send = async () => {
     setBusy(true)
+    /*
+     * The tab is opened now, before anything is fetched.
+     *
+     * A browser only lets a page open a window while it still counts as
+     * a response to the click, and gathering the invoice and the
+     * photographs takes several network round trips — so by the time
+     * the old code called `window.open`, the gesture had expired and
+     * the popup blocker ate it without a word. The files downloaded and
+     * no chat ever appeared.
+     *
+     * So the window is claimed up front and pointed at WhatsApp once
+     * there is something to point it at. Null means the blocker refused
+     * even this, which is worth saying out loud rather than silently
+     * doing nothing.
+     */
+    const chat = typeof window !== 'undefined'
+      ? window.open('', '_blank')
+      : null
+
     try {
       const files = await gather()
 
@@ -107,6 +143,9 @@ export function PurchaseShare({ purchaseId, invoiceNo, message, selfBilled, imag
         share?: (data: ShareData) => Promise<void>
       }
       if (files.length > 0 && sharer.share && sharer.canShare?.({ files })) {
+        // The share sheet is the whole job; the tab claimed above is not
+        // needed and a blank window left open is litter.
+        chat?.close()
         await sharer.share({ files, text: message })
         return
       }
@@ -126,14 +165,41 @@ export function PurchaseShare({ purchaseId, invoiceNo, message, selfBilled, imag
         link.click()
         URL.revokeObjectURL(url)
       }
-      window.open(whatsappLink(message), '_blank', 'noopener')
-      if (files.length > 0) {
-        toast.success(
-          `${files.length} file${files.length === 1 ? '' : 's'} downloaded`,
-          'Drag them into the chat that just opened — a browser cannot attach them for you.',
-        )
+      if (chat) {
+        /*
+         * Cut the handle before sending it anywhere.
+         *
+         * `noopener` cannot be used here: with it, `window.open`
+         * returns null by specification, so the window could never be
+         * pointed at anything — which is exactly how the first version
+         * of this fix opened a blank tab and then reported that the
+         * browser had blocked it. Clearing `opener` by hand gives the
+         * same protection against the new page reaching back into this
+         * one.
+         */
+        chat.opener = null
+        chat.location.href = whatsappLink(message)
       }
+
+      if (!chat) {
+        toast.error(
+          'Your browser blocked the WhatsApp window',
+          files.length > 0
+            ? 'The files have downloaded. Allow pop-ups for this site, then press Send again.'
+            : 'Allow pop-ups for this site, then press Send again.',
+        )
+        return
+      }
+      toast.success(
+        files.length > 0
+          ? `${files.length} file${files.length === 1 ? '' : 's'} downloaded`
+          : 'WhatsApp opened',
+        files.length > 0
+          ? 'Drag them into the chat that just opened — a browser cannot attach them for you.'
+          : 'Nothing was attached: there is no invoice or photograph on this purchase.',
+      )
     } catch (error) {
+      chat?.close()
       // Somebody backing out of the share sheet has not hit an error.
       if ((error as Error)?.name === 'AbortError') return
       toast.error('That could not be sent', 'Open the invoice and send it by hand.')

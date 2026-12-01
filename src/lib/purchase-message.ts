@@ -18,7 +18,6 @@
  */
 
 export interface BriefLine {
-  stockNo: number
   /** "Richard Mille RM72-01", as the stock book says it. */
   description: string
   serial: string | null
@@ -72,7 +71,13 @@ export function purchaseBrief(data: PurchaseBrief): string {
   parts.push('')
 
   for (const line of data.lines) {
-    parts.push(`Stock ${line.stockNo} — ${line.description}`)
+    /*
+     * No stock number. Alex asked for it off: it is ours, not the
+     * watch's, and the people reading this in a group identify a piece
+     * by its reference and serial — which is also what they can check
+     * against the thing in front of them.
+     */
+    parts.push(line.description)
     parts.push(say('  Serial', line.serial))
     // Only where there are several: on one watch the line price is the
     // total and saying it twice reads like a mistake.
@@ -99,9 +104,22 @@ export function purchaseBrief(data: PurchaseBrief): string {
 
   parts.push('')
   parts.push(say('Recorded by', data.recordedBy))
+  /*
+   * "On file", not "Attached".
+   *
+   * Alex copied this note and asked why the ID and the invoice had not
+   * come with it. They had not, because a clipboard carries one thing —
+   * but the note said "Attached", so the question was the note's fault.
+   *
+   * The same string goes out by both buttons, so it cannot claim
+   * anything about the message it is on. What it can say is what
+   * paperwork the purchase has, which is true either way and is the
+   * thing the team actually wants to know: an entry with no ID behind it
+   * reads as one.
+   */
   parts.push(data.attachments.length > 0
-    ? `Attached: ${data.attachments.join(', ')}`
-    : 'Nothing attached — no invoice or photographs on this purchase.')
+    ? `On file: ${data.attachments.join(', ')}`
+    : 'Nothing on file — no invoice or photographs on this purchase.')
 
   return parts.filter((line) => line !== null).join('\n').replace(/\n{3,}/g, '\n\n').trim()
 }
