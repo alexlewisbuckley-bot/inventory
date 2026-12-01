@@ -3,7 +3,7 @@ import { useState } from 'react'
 import { Copy, Send } from 'lucide-react'
 import { Button, useToast } from '@/components/ui'
 import { invoiceFilename, whatsappLink } from '@/lib/purchase-message'
-import { copyText } from '@/lib/copy-text'
+import { copyWithPicture } from '@/lib/copy-picture'
 import { Modal } from '@/components/ui'
 
 /**
@@ -18,9 +18,10 @@ import { Modal } from '@/components/ui'
  * identity document as its second page, and the photographs filed
  * against the watches.
  *
- * Two buttons, because they are two acts. Copy puts the note on the
- * clipboard for somebody already in the group. Send opens WhatsApp with
- * it typed, and hands over the files where the machine can.
+ * Two buttons, because they are two acts. Copy puts the note and a
+ * photograph on the clipboard, so one paste into the group arrives as a
+ * picture with the words under it. Send opens WhatsApp with the note
+ * typed and the paperwork fetched, which is the accounts' copy.
  *
  * What a web page can do with WhatsApp is fixed, and the difference
  * decides the design:
@@ -48,38 +49,84 @@ export function PurchaseShare({ purchaseId, invoiceNo, message, selfBilled, imag
   const toast = useToast()
   const [busy, setBusy] = useState(false)
   const [fallback, setFallback] = useState(false)
+  /*
+   * Which photograph the next press carries.
+   *
+   * A clipboard holds one picture — Chromium refuses a second
+   * `ClipboardItem` outright — so several photographs are several
+   * presses, and the button says which one is next rather than keeping
+   * it to itself. 0 is the note and the lead photograph together;
+   * after the last it comes back round to that.
+   */
+  const [step, setStep] = useState(0)
 
-  /** Whether there is anything the other button could attach. */
-  const hasDocuments = selfBilled || imageIds.length > 0
+  const pictures = imageIds.length
+  /** What the next press will put on the clipboard, said on the button. */
+  const copyLabel = step === 0 || pictures === 0
+    ? 'Copy'
+    : `Copy photo ${step + 1} of ${pictures}`
 
   const copy = async () => {
-    if (await copyText(message)) {
+    /*
+     * The first press is the update: the note, and the photograph with
+     * it so the paste arrives as a picture captioned by the words. The
+     * ones after it are one more picture each, without the caption
+     * again.
+     */
+    const leading = step === 0
+    const url = pictures > 0 ? `/api/images/${imageIds[step]}` : null
+    const outcome = await copyWithPicture(leading ? message : null, url)
+
+    if (outcome === 'failed') {
       /*
-       * Said every time, because it is the thing somebody assumes.
+       * Never a dead end.
        *
-       * Alex copied this and asked why the ID and the invoice had not
-       * come with it. A clipboard carries one thing, and no browser can
-       * put a PDF on it in a form WhatsApp will take — the documents go
-       * by the other button, and the only way anybody learns that is if
-       * this says so.
+       * A browser that will not let a page touch the clipboard is a
+       * browser somebody is still standing in front of, and the note is
+       * the thing they came for. So it goes on screen, selected, for
+       * them to copy the way they always could.
+       */
+      setFallback(true)
+      return
+    }
+
+    const next = pictures > 0 ? (step + 1) % pictures : 0
+    setStep(next)
+
+    if (outcome === 'with-picture') {
+      /*
+       * Said plainly, because the limit is not guessable and the user
+       * hit it: one picture goes per copy, so the rest are more presses
+       * and the invoice is not on this road at all.
        */
       toast.success(
-        'The note is copied',
-        hasDocuments
-          ? 'Words only — use Send to the team to include the invoice and photographs.'
-          : 'Words only. There is no invoice or photograph on this purchase.',
+        leading
+          ? 'The note and the first photograph are copied'
+          : `Photograph ${step + 1} of ${pictures} is copied`,
+        next === 0
+          ? 'Paste it into the chat. Use Send to the team for the invoice: a clipboard will not take a PDF.'
+          : `Paste it into the chat, then press Copy again for photograph ${next + 1} of ${pictures}`
+          + ' — a clipboard holds one picture at a time.',
       )
       return
     }
+
     /*
-     * Never a dead end.
+     * Words only, and which of the two reasons it was.
      *
-     * A browser that will not let a page touch the clipboard is a
-     * browser somebody is still standing in front of, and the note is
-     * the thing they came for. So it goes on screen, selected, for them
-     * to copy the way they always could.
+     * Alex copied this and asked why the ID and the invoice had not come
+     * with it. The invoice never can — no browser will put a PDF on a
+     * clipboard in a form WhatsApp accepts — and the only way anybody
+     * learns that is if this says so.
      */
-    setFallback(true)
+    toast.success(
+      'The note is copied',
+      pictures > 0
+        ? 'Words only: your browser would not take the photograph. Use Send to the team for the pictures and the invoice.'
+        : selfBilled
+          ? 'Words only — use Send to the team to include the invoice.'
+          : 'Words only. There is no invoice or photograph on this purchase.',
+    )
   }
 
   /**
@@ -235,7 +282,7 @@ export function PurchaseShare({ purchaseId, invoiceNo, message, selfBilled, imag
       )}
 
       <Button variant="ghost" size="sm" icon={<Copy className="h-4 w-4" />} onClick={copy}>
-        Copy
+        {copyLabel}
       </Button>
       <Button
         variant="secondary"
