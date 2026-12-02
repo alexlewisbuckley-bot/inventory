@@ -251,41 +251,32 @@ describe('what travels with the note', () => {
     expect(branch).toContain('chat?.close()')
   })
 
-  it('carries the note and the lead photograph on the first press', () => {
+  it('copies the whole purchase as one picture, in one press', () => {
     /*
-     * Alex: "Copy into group still doesn't paste into WhatsApp with
-     * images attached." It writes both now, in one clipboard item, which
-     * is the pair a chat reads to attach a picture with a caption.
+     * Alex: "It should be a copy of the ID, the invoice and the text
+     * ... it shouldn't be a multi step process one click and one
+     * paste." A clipboard takes one file and will not take a PDF, so
+     * one picture with everything drawn on it is the only shape that
+     * answers that.
      */
-    expect(component).toContain("const url = pictures > 0 ? `/api/images/${imageIds[step]}` : null")
-    expect(component).toContain('copyWithPicture(leading ? message : null, url)')
+    expect(component).toContain('copyWithPicture(message, () => buildPurchaseCard(card))')
   })
 
-  it('says on the button which photograph is next', () => {
-    /*
-     * A clipboard holds one picture, so several are several presses —
-     * and a button whose behaviour changes without saying so is a
-     * button nobody trusts twice.
-     */
-    expect(component).toContain('`Copy photo ${step + 1} of ${pictures}`')
-    expect(component).toContain('{copyLabel}')
+  it('does not make the person press Copy more than once', () => {
+    // The stepping through photographs was the multi-step Alex objected
+    // to; the card carries them all instead.
+    expect(component).not.toContain('Copy photo')
+    expect(component).not.toMatch(/const \[step, setStep\]/)
   })
 
-  it('comes back round to the note after the last photograph', () => {
-    // Otherwise the button is spent and the note is unreachable.
-    expect(component).toContain('const next = pictures > 0 ? (step + 1) % pictures : 0')
-  })
-
-  it('still says the invoice cannot go on a clipboard', () => {
+  it('says what the one picture turned out to carry', () => {
     /*
-     * The thing somebody assumes. Alex copied the note and asked why
-     * the ID and the invoice had not come with it — and no browser will
-     * put a PDF on a clipboard in a form WhatsApp will take, which a
-     * real Chromium confirms by refusing the type outright. The only
-     * way anybody learns that is if the toast says so.
+     * Counted from what is actually on the purchase, not promised in
+     * the abstract: a card with no ID on it must not claim one.
      */
-    expect(component).toContain('a clipboard will not take a PDF')
-    expect(component).toContain("'The note is copied'")
+    expect(component).toContain("'The whole purchase is copied, as one picture'")
+    expect(component).toContain("hasIdentity ? \"the seller's ID\" : null")
+    expect(component).toContain('There is no identity document on file')
   })
 
   it('never treats a cancelled share as a failure', () => {
