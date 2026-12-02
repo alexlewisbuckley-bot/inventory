@@ -47,21 +47,25 @@ function stubClipboard({ writeFails = false } = {}) {
       writeText: async (text: string) => { texts.push(text) },
     },
   })
-  vi.stubGlobal('fetch', async () => ({
-    ok: true,
-    // Already a PNG, so no canvas is needed: the conversion itself is a
-    // browser matter and is proved in the browser.
-    blob: async () => new Blob([new Uint8Array([137, 80, 78, 71])], { type: 'image/png' }),
-  }))
   return { written, texts }
 }
+
+/**
+ * A drawn card, standing in for the real one.
+ *
+ * Already a PNG, so no canvas is needed: the drawing itself is a browser
+ * matter and is proved in a browser.
+ */
+const picture = () => async () => new Blob(
+  [new Uint8Array([137, 80, 78, 71])], { type: 'image/png' },
+)
 
 afterEach(() => { vi.unstubAllGlobals() })
 
 describe('copying the note with a photograph', () => {
   it('puts the words and the picture in one item, which one paste delivers', async () => {
     const { written } = stubClipboard()
-    expect(await copyWithPicture('PURCHASE · Invoice 81', '/api/images/img_1')).toBe('with-picture')
+    expect(await copyWithPicture('PURCHASE · Invoice 81', picture())).toBe('with-picture')
     expect(written).toHaveLength(1)
     expect(Object.keys(written[0]).sort()).toEqual(['image/png', 'text/plain'])
     expect(written[0]['text/plain']).toBe('PURCHASE · Invoice 81')
@@ -75,21 +79,21 @@ describe('copying the note with a photograph', () => {
      * would lose both.
      */
     const { written } = stubClipboard()
-    await copyWithPicture('note', '/api/images/img_1')
+    await copyWithPicture('note', picture())
     expect(written).toHaveLength(1)
   })
 
   it('sends a later photograph on its own, without the caption again', async () => {
     // Three pictures should not be three copies of the same paragraph.
     const { written } = stubClipboard()
-    expect(await copyWithPicture(null, '/api/images/img_2')).toBe('with-picture')
+    expect(await copyWithPicture(null, picture())).toBe('with-picture')
     expect(Object.keys(written[0])).toEqual(['image/png'])
   })
 
   it('falls back to the words when the clipboard will not take a picture', async () => {
     // Half the update beats a button that did nothing.
     const { texts } = stubClipboard({ writeFails: true })
-    expect(await copyWithPicture('the note', '/api/images/img_1')).toBe('words-only')
+    expect(await copyWithPicture('the note', picture())).toBe('words-only')
     expect(texts).toEqual(['the note'])
   })
 
@@ -97,7 +101,7 @@ describe('copying the note with a photograph', () => {
     // Nothing to fall back to: the caller must say so rather than claim
     // a copy that did not happen.
     stubClipboard({ writeFails: true })
-    expect(await copyWithPicture(null, '/api/images/img_2')).toBe('failed')
+    expect(await copyWithPicture(null, picture())).toBe('failed')
   })
 
   it('writes the words alone where there is no photograph', async () => {
@@ -126,9 +130,9 @@ describe('copying the note with a photograph', () => {
      * what keeps the fetch and the canvas work legal.
      */
     const source = read('src/lib/copy-picture.ts')
-    const call = source.slice(source.indexOf('const picture ='), source.indexOf('return \'with-picture\''))
-    expect(call).toContain('const picture = (async () =>')
-    expect(call).toContain("'image/png': picture")
-    expect(call).not.toContain('await picture')
+    const call = source.slice(source.indexOf('const drawn ='), source.indexOf('return \'with-picture\''))
+    expect(call).toContain('const drawn = picture().then(asPng)')
+    expect(call).toContain("'image/png': drawn")
+    expect(call).not.toContain('await drawn')
   })
 })

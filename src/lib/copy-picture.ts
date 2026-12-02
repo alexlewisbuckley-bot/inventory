@@ -61,35 +61,28 @@ async function asPng(blob: Blob): Promise<Blob> {
 /**
  * Write a picture, the note, or both.
  *
- * Either may be null, and which are set is the caller's choice of what
- * this press is for: the note with the lead photograph, so one paste is
- * the whole update, and then a photograph on its own, so the next paste
- * is one more picture and not the same caption again.
- *
- * The `ClipboardItem` is handed a promise rather than a blob, which is
- * what lets the fetch and the canvas work happen after the call: Safari
- * counts the user's gesture as spent the moment anything is awaited
- * before `write`, and a button that works on Chrome and not on an
- * iPhone is no use to somebody standing in a shop.
+ * `picture` is a function and not a blob on purpose. Safari counts the
+ * user's gesture as spent the moment anything is awaited before
+ * `write`, and drawing the card means fetching photographs and an
+ * identity document — several round trips. A `ClipboardItem` takes a
+ * promise, so the work can start inside the call and finish after it,
+ * and the gesture is never spent. A button that works on Chrome and not
+ * on an iPhone is no use to somebody standing in a shop.
  */
 export async function copyWithPicture(
   text: string | null,
-  imageUrl: string | null,
+  picture: (() => Promise<Blob>) | null,
 ): Promise<CopyOutcome> {
   const clipboard = navigator.clipboard as Clipboard | undefined
   const canWriteFiles = typeof ClipboardItem !== 'undefined' && !!clipboard?.write
 
-  if (imageUrl && canWriteFiles) {
+  if (picture && canWriteFiles) {
     try {
-      const picture = (async () => {
-        const response = await fetch(imageUrl)
-        if (!response.ok) throw new Error(`photograph ${response.status}`)
-        return asPng(await response.blob())
-      })()
+      const drawn = picture().then(asPng)
 
       await clipboard.write([new ClipboardItem(text === null
-        ? { 'image/png': picture }
-        : { 'text/plain': text, 'image/png': picture })])
+        ? { 'image/png': drawn }
+        : { 'text/plain': text, 'image/png': drawn })])
       return 'with-picture'
     } catch {
       // Fall through to the words. Half of it is better than none of it.

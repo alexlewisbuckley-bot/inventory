@@ -141,6 +141,46 @@ export default async function PurchasePage({ params }: { params: { id: string } 
               invoiceNo={purchase.invoiceNo}
               selfBilled={purchase.selfBilled}
               imageIds={photographs.map((photo) => photo.id)}
+              hasIdentity={documents.length > 0}
+              /*
+                The same facts again, laid out rather than written into
+                a paragraph: the card is drawn from these, so a serial
+                lands under its watch and the total lands on its own
+                line, which a paragraph cannot do.
+              */
+              card={{
+                title: purchase.invoiceNo ? `Invoice ${purchase.invoiceNo}` : 'Purchase',
+                invoiceDate: invoiceDate(purchase.invoiceDate),
+                sellerName: seller,
+                sellerDetail: [
+                  seller,
+                  [purchase.addressLine1, purchase.city, purchase.country]
+                    .filter(Boolean).join(', ') || null,
+                  purchase.phone,
+                  purchase.email,
+                  purchase.idNumber
+                    ? `${purchase.idKind ? ID_DOCUMENT_KIND_LABELS[purchase.idKind as IdDocumentKind] : 'ID'} ${purchase.idNumber}`
+                    : null,
+                  purchase.tradeLicence ? `Trade licence ${purchase.tradeLicence}` : null,
+                  purchase.taxNumber ? `TRN ${purchase.taxNumber}` : null,
+                ].filter(Boolean) as string[],
+                lines: lines.map((line) => ({
+                  description: [line.brandName, line.model].filter(Boolean).join(' '),
+                  serial: line.serial,
+                  amount: invoiceMoney(line.amount, purchase.currency),
+                })),
+                total: invoiceMoney(purchase.amount, purchase.currency),
+                terms: [
+                  PAYMENT_METHOD_LABELS[purchase.paymentMethod as PaymentMethod],
+                  VAT_SCHEME_LABELS[purchase.vatScheme as VatScheme],
+                  purchase.selfBilled
+                    ? 'Self-billing invoice, written by us'
+                    : `Invoiced by the seller${purchase.supplierInvoiceNo ? `, ${purchase.supplierInvoiceNo}` : ''}`,
+                ],
+                recordedBy: purchase.recordedBy,
+                photoUrls: photographs.map((photo) => `/api/images/${photo.id}`),
+                identityUrl: documents.length > 0 ? `/api/purchases/${purchase.id}/identity` : null,
+              }}
               message={purchaseBrief({
                 invoiceNo: purchase.invoiceNo,
                 invoiceDate: invoiceDate(purchase.invoiceDate),
