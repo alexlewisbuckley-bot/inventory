@@ -94,6 +94,16 @@ export interface PurchaseInput {
    */
   sellerKind: SellerKind
   companyName?: string | null
+  /**
+   * The dealer this was bought from, where they are already on the book.
+   *
+   * Only meaningful for a company seller. Before this the company's name
+   * was matched against the supplier book on the way in, so two spellings
+   * of one dealer made two dealers — their stock and their balances split
+   * between them, with nothing on screen to say so. An id cannot be
+   * spelled two ways.
+   */
+  supplierId?: string | null
   tradeLicence?: string | null
   taxNumber?: string | null
 
@@ -402,6 +412,20 @@ async function sellerRecord(input: PurchaseInput, actor: SessionUser): Promise<s
  * and so every reason to refuse is in one readable list rather than
  * scattered down the function that does the work.
  */
+/**
+ * A dealer on the supplier book, by id.
+ *
+ * Deleted ones are not offered, because a purchase filed against a
+ * supplier somebody has retired is a purchase nobody will find again.
+ */
+async function supplierById(id: string): Promise<{ id: string; name: string } | null> {
+  const [row] = await db.select({ id: suppliers.id, name: suppliers.name })
+    .from(suppliers)
+    .where(and(eq(suppliers.id, id), isNull(suppliers.deletedAt)))
+    .limit(1)
+  return row ?? null
+}
+
 export function refusalFor(input: PurchaseInput): { message: string; fields: Record<string, string> } | null {
   if (input.watches.length === 0) {
     return {
@@ -429,7 +453,7 @@ export function refusalFor(input: PurchaseInput): { message: string; fields: Rec
     }
   }
   if (input.sellerKind === 'COMPANY') {
-    if (!input.customerId && !input.companyName?.trim()) {
+    if (!input.customerId && !input.supplierId?.trim() && !input.companyName?.trim()) {
       return {
         message: 'A company purchase is made out to the company.',
         fields: { companyName: 'Enter the company’s name.' },
@@ -549,8 +573,25 @@ export async function recordPurchase(input: PurchaseInput, actor: SessionUser): 
    * businesses to buy from, indistinguishable from a real dealer, and a
    * second row appeared the moment somebody's name was typed differently.
    */
+  /*
+   * A dealer chosen from the book is that dealer, full stop.
+   *
+   * Matching by name is the fallback for one somebody has just typed, and
+   * only that: given an id, nothing here gets to decide it meant somebody
+   * else. `createOrFindSupplier` stays for the typed case, and for the
+   * trade purchases recorded before this screen had a picker.
+   */
+  const chosen = input.sellerKind === 'COMPANY' && input.supplierId?.trim()
+    ? await supplierById(input.supplierId.trim())
+    : null
+  if (input.sellerKind === 'COMPANY' && input.supplierId?.trim() && !chosen) {
+    throw new ValidationError('That dealer is no longer on the supplier book.', {
+      companyName: 'Choose a dealer, or type a name to add one.',
+    })
+  }
+
   const supplier = input.sellerKind === 'COMPANY'
-    ? await createOrFindSupplier(sellerName, actor)
+    ? (chosen ?? await createOrFindSupplier(sellerName, actor))
     : { id: await privateSellerFor(customerId, actor), name: sellerName }
 
   /*

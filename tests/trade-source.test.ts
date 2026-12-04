@@ -193,8 +193,20 @@ describe('keeping the two lists apart', () => {
      * what that meant: the purchase screen made a plain supplier by name.
      */
     const purchases = read('src/server/services/purchase-service.ts')
-    expect(purchases).toMatch(/input\.sellerKind === 'COMPANY'\s*\n\s*\? await createOrFindSupplier/)
     expect(purchases).toContain('await privateSellerFor(customerId, actor)')
+    /*
+     * A company still goes down the supplier road — now by id where one
+     * was chosen, and by name only for a dealer somebody has just typed.
+     * Asserted as the branch rather than as one spelling of it, because
+     * the previous version of this pinned the exact two lines and went
+     * red when the picker was added without the rule changing at all.
+     */
+    const seller = purchases.slice(
+      purchases.indexOf('const chosen = input.sellerKind'),
+      purchases.indexOf(': { id: await privateSellerFor'),
+    )
+    expect(seller).toContain('chosen ?? await createOrFindSupplier(sellerName, actor)')
+    expect(seller).toContain('await supplierById(input.supplierId.trim())')
   })
 
   it('finds the misfiled ones on evidence, not on the shape of a name', () => {
