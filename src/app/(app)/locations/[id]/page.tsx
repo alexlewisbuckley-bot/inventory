@@ -11,6 +11,7 @@ import { watchQuerySchema } from '@/lib/validation'
 import { parseFilters, toSearchParams, WATCH_FIELDS } from '@/lib/filters'
 import { PageHeader } from '@/components/layout/PageHeader'
 import { InventoryList } from '@/components/inventory/InventoryList'
+import { WatchDrawer } from '@/components/inventory/WatchDrawer'
 import { AVAILABLE_QUERY, locationViews } from '@/components/inventory/views'
 import { ViewBar } from '@/components/ui/DataList'
 import { Card, LinkButton, SkeletonTable, StatCard } from '@/components/ui'
@@ -66,6 +67,9 @@ export default async function LocationPage(
   if (Object.keys(searchParams).length === 0) {
     redirect(`/locations/${params.id}?${AVAILABLE_QUERY}`)
   }
+
+  /** The watch whose drawer is open, read the same way the stock list reads it. */
+  const watchId = typeof searchParams.watch === 'string' ? searchParams.watch : null
 
   const [location] = await db
     .select()
@@ -199,6 +203,19 @@ export default async function LocationPage(
           />
         </Suspense>
       </Card>
+
+      {/*
+        The way into the record, which this page did not have.
+
+        Alex: "It does not let us click into inactive locations, in transit
+        for example I cannot click into the watch to update it." The rows
+        were links all along — the list builds `?watch=<id>` against whatever
+        page it is on — but only the stock list ever drew the drawer that
+        `watch=` opens. So on a location page the click changed the URL and
+        nothing happened, and held-away stock, which is not on the stock list
+        at all, had no way in from anywhere.
+      */}
+      {watchId && <WatchDrawer watchId={watchId} capabilities={capabilities} />}
     </>
   )
 }

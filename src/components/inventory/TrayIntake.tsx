@@ -27,8 +27,6 @@ interface Row extends TrayLine {
   key: string
   position: string | null
   unreadable: string | null
-  /** The watch cut out of the photograph, where it could be placed. */
-  thumb: string | null
   /** A photograph the library already holds for this reference. */
   libraryImageId: string | null
   /** False where the maker is not one of ours; the commit creates it. */
@@ -167,6 +165,45 @@ export function TrayIntake({ suppliers, locations, owners, enabled }: {
   const drop = (key: string) =>
     setRows((current) => current?.filter((row) => row.key !== key) ?? null)
 
+  /**
+   * Put a better photograph on a row.
+   *
+   * The crop out of the tray shot is a cut from one wide photograph, so it is
+   * small and it is whatever angle the tray was shot at. Where that is not
+   * good enough — the reader says the bezel is wrong, two watches look alike,
+   * the glare is on the dial — this takes one off the phone instead, and that
+   * is the picture the watch is created with.
+   *
+   * Downscaled hard, for two reasons. It is going into the book to be looked
+   * at rather than to have a serial read off it, so the reader's 2400px is
+   * waste — and every row's picture travels inside one server action when
+   * the tray is booked, so a delivery's worth has to fit in a request.
+   */
+  const rephotograph = (key: string) => {
+    const picker = document.createElement('input')
+    picker.type = 'file'
+    picker.accept = 'image/*'
+    picker.onchange = async () => {
+      const file = picker.files?.[0]
+      if (!file) return
+      if (!isUploadableImage(file)) {
+        toast.error('That file is not a photograph', 'JPEG, PNG, WebP or HEIC.')
+        return
+      }
+      try {
+        const { file: small } = await downscaleImage(file, { maxEdge: 1200, quality: 0.8 })
+        const reader = new FileReader()
+        reader.onload = () => setRows((current) => current?.map((row) => (
+          row.key === key ? { ...row, photo: String(reader.result) } : row
+        )) ?? null)
+        reader.readAsDataURL(small)
+      } catch {
+        toast.error('That photograph could not be read', 'Try another one.')
+      }
+    }
+    picker.click()
+  }
+
   /** Changing the batch currency moves every row with it, set apart or not. */
   const setBatchCurrency = (next: CurrencyCode) => {
     setCurrency(next)
@@ -177,7 +214,7 @@ export function TrayIntake({ suppliers, locations, owners, enabled }: {
     if (!rows) return
     setSaving(true)
     const result = await bookInTrayAction({
-      lines: rows.map(({ key: _k, position: _p, unreadable: _u, thumb: _t, known: _n, ...line }) => line),
+      lines: rows.map(({ key: _k, position: _p, unreadable: _u, known: _n, ...line }) => line),
       supplier, location, owner, purchaseDate,
     })
     setSaving(false)
@@ -329,18 +366,41 @@ export function TrayIntake({ suppliers, locations, owners, enabled }: {
                   className="rounded-lg border border-line-subtle bg-surface-raised px-3 py-2.5"
                 >
                   <div className="flex items-start gap-3">
-                    {row.thumb ? (
-                      // eslint-disable-next-line @next/next/no-img-element
-                      <img
-                        src={row.thumb}
-                        alt={`The watch at ${row.position ?? 'this position'}`}
-                        className="h-16 w-16 shrink-0 rounded-md border border-line-subtle object-cover"
-                      />
-                    ) : (
-                      <span className="flex h-16 w-16 shrink-0 items-center justify-center rounded-md border border-dashed border-line-subtle px-1 text-center text-micro text-content-muted">
-                        {row.position ?? 'not placed'}
+                    {/*
+                      The photograph, and a way to change it.
+
+                      Alex: "It does not let you update image." It was a
+                      picture on a screen and nothing else — not clickable,
+                      and thrown away at the commit, so a tray of eight went
+                      into stock as eight grey boxes. It is a button now, it
+                      is the photograph the watch is created with, and the
+                      row says so rather than leaving somebody to discover
+                      that a thumbnail is pressable.
+                    */}
+                    <button
+                      type="button"
+                      onClick={() => rephotograph(row.key)}
+                      className="group/photo relative h-16 w-16 shrink-0 overflow-hidden rounded-md border border-line-subtle"
+                      aria-label={row.photo
+                        ? `Replace the photograph of the watch at ${row.position ?? 'this position'}`
+                        : `Add a photograph of the watch at ${row.position ?? 'this position'}`}
+                    >
+                      {row.photo ? (
+                        // eslint-disable-next-line @next/next/no-img-element
+                        <img
+                          src={row.photo}
+                          alt={`The watch at ${row.position ?? 'this position'}`}
+                          className="h-full w-full object-cover"
+                        />
+                      ) : (
+                        <span className="flex h-full w-full items-center justify-center border border-dashed border-line-subtle px-1 text-center text-micro text-content-muted">
+                          {row.position ?? 'not placed'}
+                        </span>
+                      )}
+                      <span className="absolute inset-x-0 bottom-0 bg-content-primary/70 py-px text-center text-micro text-surface-raised opacity-0 transition-opacity group-hover/photo:opacity-100 group-focus/photo:opacity-100">
+                        {row.photo ? 'change' : 'add'}
                       </span>
-                    )}
+                    </button>
 
                     {row.libraryImageId && (
                       <span className="relative hidden shrink-0 sm:block">
@@ -597,7 +657,7 @@ function toRow(watch: TrayRow, thumb: string | null, currency: CurrencyCode): Ro
     key: `${watch.position ?? ''}-${watch.serial ?? watch.model ?? Math.random()}`,
     position: watch.position,
     unreadable: watch.unreadable,
-    thumb,
+    photo: thumb,
     known: watch.brandId !== null,
     model: watch.model ?? '',
     serial: watch.serial ?? '',
