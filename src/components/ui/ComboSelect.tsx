@@ -47,6 +47,25 @@ export function ComboSelect({
   const [query, setQuery] = useState('')
   const [creating, setCreating] = useState(false)
   const [localOptions, setLocalOptions] = useState(options)
+  /*
+   * What was just added, held apart from the list it was added to.
+   *
+   * Alex, having typed a name and pressed "Use this name": "this feature
+   * doesn't work." It looked like nothing happened, and in the box
+   * nothing had: the option went into `localOptions`, the create handler
+   * called `setValues` on the form, the form re-rendered, `options`
+   * arrived as a freshly mapped array, and the effect below replaced
+   * `localOptions` with it — taking the new option with it before the
+   * person had let go of the mouse. The box fell back to its
+   * placeholder, so the name they typed was gone from the screen while
+   * being perfectly well recorded on the form underneath.
+   *
+   * Kept in its own state, it survives whatever the parent does to
+   * `options`, which is the point. It also covers the slower case: a
+   * supplier created on the server shows immediately rather than
+   * blinking out until the page revalidates and the list catches up.
+   */
+  const [created, setCreated] = useState<ComboOption | null>(null)
   const container = useRef<HTMLDivElement>(null)
   const input = useRef<HTMLInputElement>(null)
 
@@ -67,7 +86,18 @@ export function ComboSelect({
     }
   }, [open])
 
+  /*
+   * A real option first, then the one just added.
+   *
+   * In that order because the parent's list is the authority once it has
+   * caught up — and because a created option can carry an empty value,
+   * which is how this form says "no customer yet, file them by name".
+   * An empty value matches nothing in a list of real ids, so without the
+   * second half the box would show a placeholder for a choice that had
+   * plainly been made.
+   */
   const selected = localOptions.find((option) => option.value === value)
+    ?? (created && created.value === value ? created : undefined)
   const term = query.trim().toLowerCase()
   const filtered = term
     ? localOptions.filter((option) => option.label.toLowerCase().includes(term))
@@ -81,10 +111,29 @@ export function ComboSelect({
     const added = await onCreate(query.trim())
     setCreating(false)
     if (added) {
-      setLocalOptions((current) => [...current, added].sort((a, b) => a.label.localeCompare(b.label)))
+      setLocalOptions((current) => (
+        current.some((option) => option.value === added.value && option.label === added.label)
+          ? current
+          : [...current, added].sort((a, b) => a.label.localeCompare(b.label))
+      ))
+      setCreated(added)
       onChange(added.value)
       setOpen(false)
     }
+  }
+
+  /**
+   * Choosing from the list, which ends whatever was typed before it.
+   *
+   * Without this, picking somebody real after typing a name would leave
+   * the typed one standing by as a fallback — and it would reappear the
+   * moment the real choice stopped matching anything, which is the sort
+   * of thing that happens once and is never reproduced.
+   */
+  const choose = (next: string) => {
+    setCreated(null)
+    onChange(next)
+    setOpen(false)
   }
 
   return (
@@ -130,7 +179,7 @@ export function ComboSelect({
                   <li key={option.value} role="option" aria-selected={option.value === value}>
                     <button
                       type="button"
-                      onClick={() => { onChange(option.value); setOpen(false) }}
+                      onClick={() => choose(option.value)}
                       className="flex w-full items-center justify-between gap-2 px-3.5 py-2 text-left text-body text-content-primary hover:bg-surface-subtle"
                     >
                       <span className="truncate">{option.label}</span>
