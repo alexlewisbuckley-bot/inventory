@@ -64,9 +64,11 @@ function blankRow(): WatchRow {
 export interface PurchaseFormProps {
   /** Every brand the book already knows, so nobody retypes "Rolex". */
   brands: Array<{ id: string; name: string }>
+  /** The dealers the shop already buys from. Private sellers are not here. */
+  suppliers: Array<{ id: string; name: string }>
 }
 
-export function PurchaseForm({ brands }: PurchaseFormProps) {
+export function PurchaseForm({ brands, suppliers }: PurchaseFormProps) {
   const router = useRouter()
   const toast = useToast()
   const [saving, setSaving] = useState(false)
@@ -75,6 +77,25 @@ export function PurchaseForm({ brands }: PurchaseFormProps) {
   const [method, setMethod] = useState<PaymentMethod>('CASH')
   const [currency, setCurrency] = useState<CurrencyCode>('AED')
   const [invoiceNo, setInvoiceNo] = useState('')
+  /*
+   * Which dealer, by id rather than by what somebody typed.
+   *
+   * Alex: "we have two ways we can purchase a watch — from a dealer,
+   * supplier or other watch trader, or a retail customer ... the
+   * functionality does not work well."
+   *
+   * This is the dealer half of that. A company purchase used to carry a
+   * typed company name and nothing else, and the name was matched against
+   * the supplier book on the way in — so "Chrono Hub" and "Chrono hub"
+   * were two dealers, their stock and their balances split between them,
+   * and nothing on the screen gave any sign of it. The same mistake the
+   * private-seller side already fixed, left standing on the side that
+   * does the volume.
+   *
+   * Empty means a dealer not on the book yet, whose typed name opens one.
+   */
+  const [supplierId, setSupplierId] = useState('')
+  const [supplierName, setSupplierName] = useState('')
 
   const [sellerKind, setSellerKind] = useState<SellerKind>('INDIVIDUAL')
   const [selfBilled, setSelfBilled] = useState(true)
@@ -377,12 +398,33 @@ export function PurchaseForm({ brands }: PurchaseFormProps) {
       >
         {company ? (
           <div className="grid gap-4 sm:grid-cols-2">
-            <TextField
-              name="companyName"
-              label="Company name"
+            <input type="hidden" name="companyName" value={supplierName} />
+            <ComboSelect
+              name="supplierId"
+              label="Which dealer"
               required
-              error={fields.companyName}
               className="sm:col-span-2"
+              value={supplierId}
+              onChange={(value) => {
+                setSupplierId(value)
+                setSupplierName(suppliers.find((s) => s.id === value)?.name ?? '')
+              }}
+              placeholder="Search the suppliers you buy from…"
+              options={suppliers.map((s) => ({ value: s.id, label: s.name }))}
+              onCreate={async (label) => {
+                /*
+                 * Named, not created here. The name goes to the server,
+                 * which opens the supplier through the same door as every
+                 * other — so a dealer already on the book joins their own
+                 * row rather than getting a second one.
+                 */
+                setSupplierId('')
+                setSupplierName(label)
+                return { value: '', label }
+              }}
+              createLabel="Buy from"
+              hint="Search for them, or type a name to add a dealer who is new."
+              error={fields.companyName}
             />
             <TextField name="tradeLicence" label="Trade licence no." />
             <TextField name="taxNumber" label="TRN" hint="If they are registered for VAT." />

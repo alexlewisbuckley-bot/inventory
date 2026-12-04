@@ -367,18 +367,37 @@ export async function createOrFindSupplier(
   name: string,
   actor: SessionUser,
 ): Promise<{ id: string; name: string; created: boolean }> {
+  /*
+   * Matched without regard to case or surrounding space.
+   *
+   * Found by recording the same dealer twice on purpose: "Dad Dad
+   * Watches" chosen from the book and "DAD DAD WATCHES" typed by hand
+   * produced two supplier rows, with that dealer's stock and balances
+   * split between them and nothing on any screen to say so. An exact
+   * match is the right rule for a key and the wrong one for a name
+   * somebody types, and this is the second kind.
+   *
+   * The name is still stored exactly as it was first given; only the
+   * comparison is relaxed, so nobody's trading name gets rewritten by
+   * the next person who types it in a hurry.
+   */
+  const wanted = name.trim()
   const existing = await db.select({ id: suppliers.id, name: suppliers.name }).from(suppliers)
-    .where(and(eq(suppliers.name, name), isNull(suppliers.deletedAt))).limit(1)
+    .where(and(
+      sql`lower(trim(${suppliers.name})) = lower(trim(${wanted}))`,
+      isNull(suppliers.deletedAt),
+    ))
+    .limit(1)
   if (existing[0]) return { ...existing[0], created: false }
 
   return withTransaction(async () => {
     const id = newId('sup')
-    await db.insert(suppliers).values({ id, name })
+    await db.insert(suppliers).values({ id, name: wanted })
     await recordAudit({
       entityType: 'Supplier', entityId: id, action: 'CREATE', actorId: actor.id,
-      summary: `Supplier ${name} added`,
+      summary: `Supplier ${wanted} added`,
     })
-    return { id, name, created: true }
+    return { id, name: wanted, created: true }
   })
 }
 

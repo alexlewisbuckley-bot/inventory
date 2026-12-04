@@ -93,6 +93,9 @@ export async function recordPurchaseAction(form: FormData): Promise<PurchaseForm
     idIssuer: text(form, 'idIssuer') || null,
     sellerKind: (text(form, 'sellerKind') || 'INDIVIDUAL') as SellerKind,
     companyName: text(form, 'companyName') || null,
+    // The dealer chosen from the book, where one was. Empty means the name
+    // beside it is a dealer not on the book yet.
+    supplierId: text(form, 'supplierId') || null,
     tradeLicence: text(form, 'tradeLicence') || null,
     taxNumber: text(form, 'taxNumber') || null,
     selfBilled: text(form, 'selfBilled') !== 'false',
