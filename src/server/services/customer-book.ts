@@ -281,6 +281,18 @@ export async function fillCustomerBlanks(
     postcode?: string | null
     country?: string | null
     company?: string | null
+    /*
+     * Identification, which arrives the same way the rest of this does:
+     * at the till, off a document somebody is holding. A customer already
+     * in the book with no ID on file gets one the first time they buy
+     * something and hand their card over — and, as with every other field
+     * here, only where the record has nothing. An expiry already confirmed
+     * by somebody is not overwritten by a reading of a photograph.
+     */
+    idKind?: string | null
+    idNumber?: string | null
+    idIssuer?: string | null
+    idExpiresOn?: string | null
   },
 ): Promise<void> {
   const [existing] = await db.select().from(customers)

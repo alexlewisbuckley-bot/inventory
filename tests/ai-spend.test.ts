@@ -13,6 +13,7 @@ const SERVICES = {
   'xero-screenshot': 'src/server/services/xero-vision.ts',
   'wallet-reconcile': 'src/server/services/wallet-ai.ts',
   'purchase-intake': 'src/server/services/purchase-intake-ai.ts',
+  identity: 'src/server/services/identity-ai.ts',
 } as const
 
 /**

@@ -25,6 +25,9 @@ export const AI_FEATURES = [
   // one also reads an identity document, and the spend report should be
   // able to show what reading people's ID actually costs.
   'purchase-intake',
+  // And again for a sale, where there is no watch to read: the buyer hands
+  // over a card and the counter should not be retyping fifteen digits off it.
+  'identity',
 ] as const
 export type AiFeature = (typeof AI_FEATURES)[number]
 
@@ -35,6 +38,7 @@ export const AI_FEATURE_LABELS: Record<AiFeature, string> = {
   'xero-screenshot': 'Reading Xero screenshots',
   'wallet-reconcile': 'Placing USDT payments',
   'purchase-intake': 'Reading a purchase from photographs',
+  identity: 'Reading a customer\'s ID',
 }
 
 /**
