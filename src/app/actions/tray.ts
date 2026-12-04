@@ -38,6 +38,16 @@ export interface TrayLine {
   /** What this one cost, as typed. Blank is allowed. */
   cost: string
   /**
+   * A photograph of this watch, cut out of the tray shot or chosen by hand.
+   *
+   * Alex, of the tray: "It does not let you update image." The crop was
+   * drawn on the screen and then thrown away at the commit, so a tray of
+   * eight watches went into stock as eight grey boxes unless the library
+   * happened to hold the reference — and there was no way to put a better
+   * picture on a row either. It travels with the line now.
+   */
+  photo: string | null
+  /**
    * The currency that cost was agreed in.
    *
    * The whole of the first complaint about this screen. A bare "cost" was
@@ -122,6 +132,7 @@ export async function bookInTrayAction(booking: TrayBooking): Promise<ActionStat
     // different fact and belongs to the watch's year rather than to ours.
     purchaseDate: booking.purchaseDate,
     purchasePriceGbp: costInBase(line, rates),
+    photo: line.photo,
     estSaleGbp: null,
     tradePriceGbp: null,
     spec: {

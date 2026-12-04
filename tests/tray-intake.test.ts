@@ -545,3 +545,77 @@ describe('a picture of the list rather than the watches', () => {
     expect(screen).toContain('check them against what was actually agreed')
   })
 })
+
+/*
+ * Alex, of the tray screen: "It does not let you update image."
+ *
+ * It did not, in two ways at once. The crop was a picture on a screen with
+ * nothing to press, and it was dropped on the way to the commit — so a tray
+ * of eight watches went into stock as eight grey boxes unless the library
+ * happened to hold the reference.
+ */
+describe('the photograph a tray row carries', () => {
+  const service = read('src/server/services/import-service.ts')
+
+  it('is pressable, and says which it will do', () => {
+    expect(screen).toContain('onClick={() => rephotograph(row.key)}')
+    expect(screen).toContain("{row.photo ? 'change' : 'add'}")
+  })
+
+  it('replaces the row it was taken for, and no other', () => {
+    expect(screen).toContain('row.key === key ? { ...row, photo: String(reader.result) } : row')
+  })
+
+  it('refuses a file that is not a photograph', () => {
+    expect(screen).toContain('if (!isUploadableImage(file))')
+  })
+
+  it('survives the trip to the commit', () => {
+    /*
+     * The whole bug. `thumb` was stripped out of every line on its way to
+     * the action, so the picture existed only on the screen.
+     */
+    expect(screen).not.toMatch(/thumb: _t/)
+    expect(action).toContain('photo: line.photo')
+  })
+
+  it('beats the library copy of the same reference', () => {
+    /*
+     * A photograph of the watch in front of somebody is better evidence
+     * than a stock shot of the reference, and two photographs would mean
+     * the one they took is not the one shown.
+     */
+    expect(service).toContain('const own = await attachOwnPhotographs(booked, actor.id)')
+    expect(service).toContain('dressFromLibrary(booked.filter((watch) => !watch.photo), actor.id)')
+  })
+
+  it('does not lose the booking over a picture it cannot decode', () => {
+    // The watches are the point of the screen; the picture is a bonus.
+    expect(service).toContain('if (!match) continue')
+    expect(service).toContain("logger.warn('tray photograph could not be saved'")
+  })
+
+  it('only takes a data URL that is actually an image', () => {
+    expect(service).toMatch(/\/\^data:\(image\\\/\[a-z\+\]\+\);base64,\(\.\+\)\$\/i/)
+  })
+})
+
+/*
+ * A tray arrives carrying its photographs, which is a bigger request than a
+ * server action takes by default — and the failure is a raw "Body exceeded
+ * 1mb limit" with the whole booking lost.
+ */
+describe('a tray that fits in a request', () => {
+  const config = read('next.config.mjs')
+
+  it('raises the limit a delivery has to fit inside', () => {
+    expect(config).toContain("serverActions: { bodySizeLimit: '12mb' }")
+  })
+
+  it('does not send the reader-sized photograph into the book', () => {
+    // 2400px is what a serial is read off; a gallery picture is smaller, and
+    // every row's travels in one request.
+    expect(screen).toContain('downscaleImage(file, { maxEdge: 1200, quality: 0.8 })')
+    expect(screen).toContain('const READ_EDGE = 2400')
+  })
+})

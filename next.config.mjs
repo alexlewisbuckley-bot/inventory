@@ -36,7 +36,20 @@ const nextConfig = {
   // so the build has no external network dependency.
   // For production, self-host the font files and drop the <link> entirely.
   optimizeFonts: false,
-  experimental: { optimizePackageImports: ['lucide-react', 'date-fns'] },
+  experimental: {
+    optimizePackageImports: ['lucide-react', 'date-fns'],
+    /*
+     * A tray arrives carrying its photographs.
+     *
+     * Booking a tray in sends one picture per watch with the line it belongs
+     * to, as a data URL, because the browser cut those pictures out of the
+     * tray shot and they exist nowhere else yet. Eight watches is comfortably
+     * past the 1MB a server action takes by default, and the failure is a
+     * raw "Body exceeded 1mb limit" in the console with the booking lost —
+     * so the limit is set to a size a real delivery fits inside.
+     */
+    serverActions: { bodySizeLimit: '12mb' },
+  },
   // E7e: the board lives at /deals — "the pipeline is a view, not a place".
   // Permanent redirects, kept indefinitely, so bookmarks and shared links
   // from before the rename never break.

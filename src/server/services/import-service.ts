@@ -1,6 +1,6 @@
 import { and, eq, isNull, sql } from 'drizzle-orm'
 import { db, withTransaction } from '../db/client'
-import { brands, locations, owners, suppliers, watches, stockMovements } from '../db/schema'
+import { brands, locations, owners, suppliers, watches, watchImages, stockMovements } from '../db/schema'
 import { recordAudit } from './audit'
 import { dressFromLibrary } from './image-service'
 import { newId, slugify } from '@/lib/ids'
@@ -80,6 +80,18 @@ export interface ImportRow {
   estSaleGbp: number | null
   /** Trade price in base major units, null when the sheet leaves it blank. */
   tradePriceGbp: number | null
+  /**
+   * A photograph of this actual watch, as a data URL.
+   *
+   * Only the tray sets it: a tray is photographed before it is booked in, so
+   * for once the picture exists before the record does. A sheet import leaves
+   * it null and the library dresses what it can.
+   *
+   * It wins over the library, because a photograph of the watch in front of
+   * somebody beats a stock shot of the same reference — the library copy is
+   * what you use when there is nothing better.
+   */
+  photo?: string | null
   /** The specification, as far as the sheet fills it in. */
   spec: WatchSpec
 }
@@ -709,6 +721,48 @@ export interface ImportResult {
  * transaction would close that window and is the right fix if imports ever
  * become something two people do at once.
  */
+/**
+ * Save the photograph a row arrived with, where it arrived with one.
+ *
+ * A data URL rather than a file, because the tray cuts each watch out of one
+ * photograph in the browser and never writes those crops anywhere — they
+ * exist only on the screen somebody is reviewing. Anything malformed is
+ * skipped rather than thrown: a picture that will not decode must not lose
+ * the booking that was the point of the screen.
+ */
+async function attachOwnPhotographs(
+  booked: Array<{ id: string; photo: string | null }>,
+  actorId: string,
+): Promise<number> {
+  let saved = 0
+  for (const watch of booked) {
+    if (!watch.photo) continue
+    const match = /^data:(image\/[a-z+]+);base64,(.+)$/i.exec(watch.photo)
+    if (!match) continue
+    try {
+      await db.insert(watchImages).values({
+        id: newId('img'),
+        watchId: watch.id,
+        kind: 'WATCH',
+        mimeType: match[1].toLowerCase(),
+        data: Buffer.from(match[2], 'base64'),
+        byteSize: Buffer.from(match[2], 'base64').byteLength,
+        width: null,
+        height: null,
+        caption: null,
+        sortOrder: 0,
+        createdById: actorId,
+      })
+      saved += 1
+    } catch (error) {
+      logger.warn('tray photograph could not be saved', {
+        watchId: watch.id, error: (error as Error).message,
+      })
+    }
+  }
+  return saved
+}
+
 export async function commitImport(rows: ImportRow[], actor: SessionUser): Promise<ImportResult> {
   if (rows.length === 0) return { created: 0, updated: 0, skipped: 0, photographs: 0 }
 
@@ -768,7 +822,7 @@ export async function commitImport(rows: ImportRow[], actor: SessionUser): Promi
     // reference has been through here before. Collected rather than done in
     // the loop: one pass over the shelf at the end reads better than a
     // round trip per row.
-    const booked: Array<{ id: string; brandId: string; reference: string }> = []
+    const booked: Array<{ id: string; brandId: string; reference: string; photo: string | null }> = []
 
     for (const row of writing) {
       const priceMinor = toMinor(row.purchasePriceGbp!)
@@ -918,16 +972,33 @@ export async function commitImport(rows: ImportRow[], actor: SessionUser): Promi
         id: newId('mov'), watchId: id, fromLocationId: null,
         toLocationId: locationId, reason: 'Imported from CSV', movedById: actor.id,
       })
-      booked.push({ id, brandId: brandIds.get(row.brand.toLowerCase())!, reference: row.model })
+      booked.push({
+        id,
+        brandId: brandIds.get(row.brand.toLowerCase())!,
+        reference: row.model,
+        photo: row.photo ?? null,
+      })
       created += 1
       nextStock += 1
     }
 
-    // Dress what the library can. Twenty watches booked in from a sheet,
-    // fourteen of them references photographed before, and those fourteen
-    // arrive with a picture instead of a grey box — which is the whole point
-    // of keeping photographs against the reference rather than the watch.
-    const photographs = await dressFromLibrary(booked, actor.id)
+    /*
+     * The watch's own photograph first, the library's second.
+     *
+     * A tray is photographed before it is booked in, so those rows arrive
+     * carrying a picture of the actual watch. That beats a stock shot of the
+     * same reference every time, so it is saved first and the watch is then
+     * kept out of the dressing — otherwise the library would add a second
+     * photograph and the one somebody took would not be the one shown.
+     */
+    const own = await attachOwnPhotographs(booked, actor.id)
+
+    // Dress what is left. Twenty watches booked in from a sheet, fourteen of
+    // them references photographed before, and those fourteen arrive with a
+    // picture instead of a grey box — which is the whole point of keeping
+    // photographs against the reference rather than the watch.
+    const photographs = own
+      + await dressFromLibrary(booked.filter((watch) => !watch.photo), actor.id)
 
     const skipped = rows.length - writing.length
     await recordAudit({
