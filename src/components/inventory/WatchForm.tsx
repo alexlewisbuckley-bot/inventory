@@ -398,6 +398,27 @@ export function WatchForm({
               name="sellerCustomerId" label="Customer" required
               value={values.sellerCustomerId}
               onChange={(v) => {
+                /*
+                 * Nobody chosen is not the same as nobody typed.
+                 *
+                 * Alex, having typed a name and pressed "Use this name":
+                 * "this feature doesn't work." It genuinely did not, and
+                 * this is the half that mattered. The create handler puts
+                 * the typed name into `sellerFirstName` and
+                 * `sellerLastName` and deliberately leaves the id empty —
+                 * that empty id is how this form says "file them by name,
+                 * the server will find or open the account". The picker
+                 * then reports the new value, which is that same empty
+                 * string, and this handler ran its "look the customer up
+                 * and fill the boxes from their record" path against it:
+                 * no record, no name, both boxes cleared. The name was
+                 * gone a frame after it was typed, and with it the block
+                 * of fields it would have appeared in.
+                 */
+                if (!v) {
+                  setValues((c) => ({ ...c, sellerCustomerId: '' }))
+                  return
+                }
                 const label = customers.find((c) => c.id === v)?.name ?? ''
                 // The label carries the company after a separator; the
                 // name fields want the person, not "Harley · Trend Sourcing".
@@ -411,7 +432,7 @@ export function WatchForm({
                 }))
                 // What the book already holds, so the boxes below show
                 // their phone and address rather than looking unfilled.
-                if (v) {
+                {
                   void sellerDetailsAction(v).then((result) => {
                     if (!result.ok || !result.details) return
                     const d = result.details
