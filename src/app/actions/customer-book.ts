@@ -2,9 +2,9 @@
 import { revalidatePath } from 'next/cache'
 import { requireCapability } from '@/server/auth/session'
 import { rateLimit, LIMITS } from '@/server/auth/rate-limit'
-import { fileUnfiledDeals } from '@/server/services/customer-book'
+import { fileUnfiledDeals, fillCustomerBlanks } from '@/server/services/customer-book'
 import { mergeCustomers, mergePreview } from '@/server/services/customer-merge'
-import { ConflictError, NotFoundError } from '@/lib/errors'
+import { ConflictError, isAppError, NotFoundError } from '@/lib/errors'
 import { logger } from '@/lib/logger'
 
 /**
@@ -141,5 +141,40 @@ export async function sellerDetailsAction(customerId: string): Promise<{
       email: row.email ?? '', phone: row.phone ?? '',
       addressLine1: row.addressLine1 ?? '', city: row.city ?? '', country: row.country ?? '',
     },
+  }
+}
+
+/**
+ * File identification against somebody already in the book.
+ *
+ * Alex, of the purchase flow: "it isn't seamless at all for recording and
+ * documenting both at the time or after the sale."
+ *
+ * After was the half that could not be done at all. A purchase is
+ * create-only, so a seller who handed their card over an hour after the
+ * watch had nowhere for it to go — the purchase page said "Not on file"
+ * and offered nothing to do about it. The document itself has always had
+ * a home; what was missing was a way to put the numbers off it onto the
+ * record the invoice reads.
+ *
+ * Blanks only, like every other route into the book: an expiry somebody
+ * confirmed is not overwritten by a reading of a photograph.
+ */
+export async function fileIdentityAction(
+  customerId: string,
+  given: { idKind?: string | null; idNumber?: string | null; idIssuer?: string | null; idExpiresOn?: string | null },
+): Promise<{ ok: boolean; message?: string }> {
+  try {
+    const actor = await requireCapability('customer:update')
+    rateLimit({ key: `mutate:${actor.id}`, ...LIMITS.mutation })
+
+    await fillCustomerBlanks(customerId, given)
+    revalidatePath(`/customers/${customerId}`)
+    revalidatePath('/purchases')
+    return { ok: true }
+  } catch (error) {
+    if (isAppError(error)) return { ok: false, message: error.message }
+    logger.error('filing identity failed', { error: (error as Error).message })
+    return { ok: false, message: 'That could not be saved against them.' }
   }
 }

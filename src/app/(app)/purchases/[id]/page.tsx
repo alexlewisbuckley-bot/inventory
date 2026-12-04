@@ -19,6 +19,7 @@ import { formatCurrency } from '@/lib/currency'
 import { describeWatch, invoiceDate, invoiceMoney } from '@/lib/purchase-invoice'
 import { DeletePurchase } from '@/components/inventory/DeletePurchase'
 import { PurchaseShare } from '@/components/inventory/PurchaseShare'
+import { PurchaseIdentity } from '@/components/inventory/PurchaseIdentity'
 import { purchaseBrief } from '@/lib/purchase-message'
 
 export const metadata: Metadata = { title: 'Purchase' }
@@ -294,6 +295,20 @@ export default async function PurchasePage({ params }: { params: { id: string } 
                   ? `On file — goes out with the invoice`
                   : 'Not on file — the invoice will go out without it'}
               />
+              {/*
+                The card that turned up afterwards.
+
+                Alex: "it isn't seamless at all for recording and
+                documenting both at the time or after the sale." After
+                could not be done at all — this row stated the problem
+                and offered nothing to do about it. The invoice is
+                rebuilt from the record every time it is opened, so a
+                document filed an hour late is on every copy issued from
+                then on.
+              */}
+              {documents.length === 0 && can(user.role, 'customer:update') && (
+                <PurchaseIdentity customerId={purchase.customerId} sellerName={seller} />
+              )}
             </dl>
           </CardBody>
         </Card>
