@@ -777,6 +777,20 @@ async function resolveBuyer(input: SaleCreateInput, actor: SessionUser): Promise
     city: input.buyerCity,
     postcode: input.buyerPostcode,
     country: input.buyerCountry ?? input.customerCountry,
+    /*
+     * The document read at the counter, for somebody already on file.
+     *
+     * Alex: "Need to be able to add a customer ID against a sale that
+     * scans the information and adds them to the customer book." A new
+     * buyer's identification was already written onto their record; a
+     * buyer picked from the book had theirs typed into the sale and
+     * dropped, so the one case where the book was incomplete was the one
+     * case that could not be completed.
+     */
+    idKind: input.buyerIdKind,
+    idNumber: input.buyerIdNumber,
+    idIssuer: input.buyerIdIssuer,
+    idExpiresOn: input.buyerIdExpiresOn,
   }
 
   if (input.customerId) {

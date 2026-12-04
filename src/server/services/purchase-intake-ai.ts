@@ -81,7 +81,7 @@ const absentAsEmpty = (description: string) => ({
  * one thing it was kept for. So a character that cannot be read leaves
  * the whole field empty.
  */
-const SELLER_PROPERTIES = {
+export const ID_PROPERTIES = {
   firstName: absentAsEmpty('Given name(s) exactly as printed on the document.'),
   lastName: absentAsEmpty('Family name exactly as printed on the document.'),
   idNumber: absentAsEmpty(
@@ -120,7 +120,7 @@ function intakeTool(): Anthropic.Beta.BetaTool {
         // The watch half, exactly as the stock intake asks for it, minus
         // the image kinds — those are asked once for all the images below.
         ...Object.fromEntries(Object.entries(watch).filter(([key]) => key !== 'imageKinds')),
-        ...SELLER_PROPERTIES,
+        ...ID_PROPERTIES,
         imageKinds: {
           type: 'array',
           description:
@@ -132,20 +132,29 @@ function intakeTool(): Anthropic.Beta.BetaTool {
       },
       required: [
         ...watchRequired.filter((key) => key !== 'imageKinds'),
-        ...Object.keys(SELLER_PROPERTIES),
+        ...Object.keys(ID_PROPERTIES),
         'imageKinds',
       ],
     },
   }
 }
 
+/**
+ * How to read an identity document, said once.
+ *
+ * Exported because the sale screen reads one too, without a watch beside
+ * it — see `identity-ai`. Two copies of this would drift, and the thing
+ * they would drift about is whether to guess an obscured digit.
+ */
+export const ID_GUIDANCE = `
+- Read the name, the identity number, the nationality and the expiry date exactly as printed. Transcribe the number character by character; an Emirates ID is fifteen digits beginning 784.
+- If a digit is obscured, reflected or cut off, leave the whole number empty and say so. A number that is nearly right cannot be matched to anybody afterwards, and it looks as though it can.
+- An identity number and a watch's serial are different things on different documents. Never put one in the other's field.`
+
 const SYSTEM = `${WATCH_SYSTEM}
 
 You are also being shown the identity document of the private seller the watch is being bought from — usually a UAE Resident Identity Card, which is what an Emirates ID is.
-
-- Read the name, the identity number, the nationality and the expiry date exactly as printed. Transcribe the number character by character; an Emirates ID is fifteen digits beginning 784.
-- The same rule as the serial, and it matters more here: if a digit is obscured, reflected or cut off, leave the whole number empty and say so in "unreadable". A number that is nearly right cannot be matched to anybody afterwards, and it looks as though it can.
-- The identity number and the watch's serial are different things on different documents. Never put one in the other's field.
+${ID_GUIDANCE}
 - If no identity document is among the photographs, leave every seller field empty. That is a normal way to start — the dealer may be photographing the watch before the customer has handed their card over — and it is not a problem with the photographs.`
 
 /** Keys issued against a person must name their workspace; see invoice-ai. */

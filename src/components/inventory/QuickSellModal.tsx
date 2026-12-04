@@ -8,12 +8,13 @@ import {
 import { recordSaleAction } from '@/app/actions/watches'
 import { sellerDetailsAction } from '@/app/actions/customer-book'
 import { splitName } from '@/lib/customer-matching'
+import type { SellerReading } from '@/lib/purchase-reading'
 import { quickCreateCustomerAction } from '@/app/actions/crm'
 import { IdDocumentUpload, uploadIdDocument } from '@/components/crm/IdDocumentUpload'
 import { formatMoneyInput, formatPct, parseMoneyInput } from '@/lib/money'
 import { fromBase, toBase, moneyPrefix } from '@/lib/currency'
 import { toDateInput } from '@/lib/dates'
-import { UserPlus } from 'lucide-react'
+import { Loader2, UserPlus } from 'lucide-react'
 import {
   CUSTOMER_TIERS, CUSTOMER_TIER_LABELS, CUSTOMER_TYPES, CUSTOMER_TYPE_DESCRIPTIONS,
   CUSTOMER_TYPE_LABELS, DELIVERY_STATUSES, DELIVERY_STATUS_LABELS,
@@ -102,6 +103,9 @@ export function QuickSellModal({
   // The document itself. There is no customer to attach it to while the sale
   // is being typed, so it is held and sent the moment the record exists.
   const [idFile, setIdFile] = useState<File | null>(null)
+  // What the document said, and whether it is still being read.
+  const [reading, setReading] = useState(false)
+  const [readNote, setReadNote] = useState<string | null>(null)
   const [buyerTier, setBuyerTier] = useState('STANDARD')
   const [buyerType, setBuyerType] = useState<CustomerType>('RETAIL')
   const [buyerSource, setBuyerSource] = useState('UNKNOWN')
@@ -163,6 +167,76 @@ export function QuickSellModal({
     setDealId(candidate?.id ?? '')
     setCustomerId(candidate?.customerId ?? '')
     setErrors({})
+  }
+
+  /**
+   * Read the document that was just staged, and fill what is still blank.
+   *
+   * Alex: "Need to be able to add a customer ID against a sale that scans
+   * the information and adds them to the customer book", and then, of this
+   * screen: "Mark as sold should also have this ID feature."
+   *
+   * The fields were already here and so was the upload — what was missing
+   * was the reading, so somebody stood at the counter typing fifteen digits
+   * off a card they were holding up to a camera.
+   *
+   * Blanks only, in both directions. A number already typed is somebody
+   * reading the card in their hand, which beats a photograph of it; and a
+   * customer picked from the book keeps the name on their record rather
+   * than having it rewritten by a reading of one document.
+   */
+  const readDocument = async (file: File | null) => {
+    setIdFile(file)
+    setReadNote(null)
+    if (!file) return
+
+    setReading(true)
+    try {
+      const body = new FormData()
+      body.set('files', file)
+      const response = await fetch('/api/customers/read-id', { method: 'POST', body })
+      const payload = await response.json() as {
+        seller?: SellerReading | null; error?: string | null; configured?: boolean
+      }
+
+      if (!response.ok || !payload.seller) {
+        // Never a blocker: the fields are on screen and the card is in
+        // their hand. Said once, quietly, under the upload.
+        setReadNote(payload.configured === false
+          ? 'No reader is configured, so type it in.'
+          : payload.error ?? 'That document could not be read — type it in.')
+        return
+      }
+
+      const seller = payload.seller
+      const fill = (current: string, next: string | null | undefined) =>
+        current.trim() !== '' || !next ? current : next
+
+      setIdKind((current) => fill(current, seller.documentKind))
+      setIdNumber((current) => fill(current, seller.idNumber))
+      setIdIssuer((current) => fill(current, seller.nationality))
+      setIdExpires((current) => fill(current, seller.expiresOn))
+      if (!customerId) {
+        setBuyerFirst((current) => fill(current, seller.firstName))
+        setBuyerLast((current) => fill(current, seller.lastName))
+      }
+
+      const got = [
+        seller.firstName || seller.lastName ? 'the name' : null,
+        seller.idNumber ? 'the number' : null,
+        seller.expiresOn ? 'the expiry' : null,
+      ].filter(Boolean)
+      setReadNote(got.length === 0
+        ? 'Nothing could be read off that — type it in.'
+        : `Read ${got.join(', ')}. Check it against the card.`
+          + (seller.idNumberSuspect
+            ? ' That number does not check out as an Emirates ID, so read it twice.'
+            : ''))
+    } catch {
+      setReadNote('That document could not be read — type it in.')
+    } finally {
+      setReading(false)
+    }
   }
 
   /** Picking a customer fills the buyer details from the record. */
@@ -558,7 +632,8 @@ export function QuickSellModal({
               Identification
             </p>
             <p className="mb-3 text-caption text-content-secondary">
-              Recorded against the customer with today&rsquo;s date and your name.
+              Drop the card in and it fills these from the document. Recorded against
+              the customer with today&rsquo;s date and your name.
             </p>
             <div className="grid gap-4 sm:grid-cols-2">
               <SelectField label="Document" value={idKind}
@@ -572,12 +647,24 @@ export function QuickSellModal({
               <TextField label="Expires" type="date"
                 value={idExpires} onChange={(e) => setIdExpires(e.target.value)} />
 
-              <IdDocumentUpload
-                customerId={customerId || null}
-                kind={idKind || 'PASSPORT'}
-                staged={idFile}
-                onStage={setIdFile}
-              />
+              <div className="sm:col-span-2">
+                <IdDocumentUpload
+                  customerId={customerId || null}
+                  kind={idKind || 'PASSPORT'}
+                  staged={idFile}
+                  onStage={readDocument}
+                />
+                {/* Under the upload, where somebody is already looking. */}
+                {reading && (
+                  <p className="mt-2 flex items-center gap-2 text-caption text-content-secondary">
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden />
+                    Reading the document&hellip;
+                  </p>
+                )}
+                {!reading && readNote && (
+                  <p className="mt-2 text-caption text-content-secondary">{readNote}</p>
+                )}
+              </div>
             </div>
 
             <p className="mt-3 text-caption text-content-secondary">
