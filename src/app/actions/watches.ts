@@ -8,6 +8,7 @@ import {
 import {
   createWatch, updateWatch, moveWatches, recordSale, deleteWatch, restoreWatch,
   setWatchStatus, voidSale,
+  recordSaleBatch,
 } from '@/server/services/watch-service'
 import {
   watchCreateSchema, watchUpdateSchema, watchMoveSchema, watchPriceSchema,
@@ -305,6 +306,65 @@ export async function recordSaleAction(_prev: ActionState, formData: FormData): 
       message: 'Sale recorded and the watch moved to Sold.',
       id: sale.id,
       customerId: sale.customerId ?? undefined,
+    }
+  } catch (error) {
+    return toState(error, 'Could not record the sale.')
+  }
+}
+
+/**
+ * Sell several watches to one buyer, on one invoice.
+ *
+ * Alex, with two rows ticked: "still can't sell 2 watches in 1 go."
+ *
+ * The shared half of the sale arrives once and the per-watch half as a
+ * list, which is the shape of the thing: one buyer, one invoice, one
+ * date — and one price per piece, because a margin belongs to a watch
+ * and splitting a total across two of them makes both figures fiction.
+ *
+ * Validated per line rather than once, so a bad amount on the second
+ * watch names the second watch instead of failing the whole form with
+ * nothing to point at.
+ */
+export async function recordSaleBatchAction(
+  shared: Record<string, string>,
+  lines: Array<{ watchId: string; saleAmount: string }>,
+): Promise<ActionState & { sold?: number }> {
+  const actor = await requireCapability('sale:create')
+  rateLimit({ key: `mutate:${actor.id}`, ...LIMITS.mutation })
+
+  if (lines.length === 0) {
+    return { ok: false, message: 'Choose at least one watch to sell.' }
+  }
+
+  const inputs = []
+  for (const [index, line] of lines.entries()) {
+    const parsed = saleCreateSchema.safeParse({
+      ...shared, watchId: line.watchId, saleAmount: line.saleAmount,
+    })
+    if (!parsed.success) {
+      const errors = fieldErrors(parsed.error)
+      return {
+        ok: false,
+        errors,
+        message: lines.length === 1
+          ? undefined
+          : `Watch ${index + 1} of ${lines.length}: ${Object.values(errors)[0] ?? 'check the details.'}`,
+      }
+    }
+    inputs.push(parsed.data)
+  }
+
+  try {
+    const result = await recordSaleBatch(inputs, actor)
+    refreshLedger()
+    // They have left the building; they should leave the website too.
+    for (const input of inputs) await mirror(input.watchId)
+    return {
+      ok: true,
+      sold: result.ids.length,
+      message: `${result.ids.length} watches sold on invoice ${inputs[0].invoiceNo}.`,
+      customerId: result.customerId ?? undefined,
     }
   } catch (error) {
     return toState(error, 'Could not record the sale.')
