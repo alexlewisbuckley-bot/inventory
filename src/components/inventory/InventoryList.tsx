@@ -455,6 +455,24 @@ export function InventoryList({
         <BulkActionBar
           count={selection.count}
           watchIds={selection.state.ids as string[]}
+          /*
+            The rows themselves, not just their ids. Selling needs what is
+            on them — the stock number to point at, the reference to read
+            back, the asking price to start the amount from — and fetching
+            that again from ids when it is already on screen would be a
+            round trip to learn what we are looking at.
+          */
+          watches={result.items
+            .filter((watch) => selection.isSelected(watch.id))
+            .map((watch) => ({
+              id: watch.id,
+              stockNo: watch.stockNo,
+              model: watch.model,
+              brandName: watch.brandName,
+              estSaleGbp: watch.estSaleGbp ?? null,
+            }))}
+          customers={customers}
+          salesPeople={salesPeople}
           allMatching={selection.isAllMatching}
           locations={locations}
           capabilities={capabilities}

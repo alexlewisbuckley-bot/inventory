@@ -1,10 +1,11 @@
 'use client'
 import { useState } from 'react'
 import { useRouter } from 'next/navigation'
-import { ArrowRightLeft, Download, Trash2, X } from 'lucide-react'
+import { ArrowRightLeft, BadgeDollarSign, Download, Trash2, X } from 'lucide-react'
 import { Button, Modal, SelectField, TextareaField, ConfirmDialog, useToast } from '@/components/ui'
 import { moveWatchesAction, deleteWatchAction, restoreWatchAction } from '@/app/actions/watches'
 import { GroupPostBatch } from './GroupPostBatch'
+import { BulkSellModal, type SellableWatch } from './BulkSellModal'
 import type { Capability } from '@/lib/permissions'
 
 /**
@@ -14,10 +15,15 @@ import type { Capability } from '@/lib/permissions'
  * has scrolled, and it reports the selection count for screen readers.
  */
 export function BulkActionBar({
-  count, watchIds, locations, capabilities, onClear, allMatching = false,
+  count, watchIds, watches = [], customers = [], salesPeople = [],
+  locations, capabilities, onClear, allMatching = false,
 }: {
   count: number
   watchIds: string[]
+  /** The selected rows themselves, for the verbs that need more than an id. */
+  watches?: SellableWatch[]
+  customers?: Array<{ id: string; name: string }>
+  salesPeople?: Array<{ id: string; name: string }>
   locations: Array<{ id: string; name: string }>
   capabilities: Record<Capability, boolean>
   onClear: () => void
@@ -35,6 +41,7 @@ export function BulkActionBar({
   const toast = useToast()
   const router = useRouter()
   const [moveOpen, setMoveOpen] = useState(false)
+  const [sellOpen, setSellOpen] = useState(false)
   const [deleteOpen, setDeleteOpen] = useState(false)
   const [busy, setBusy] = useState(false)
   const [destination, setDestination] = useState('')
@@ -158,6 +165,22 @@ export function BulkActionBar({
             <GroupPostBatch watchIds={watchIds} onDone={onClear} />
           )}
 
+          {/*
+            Alex, with two rows ticked: "still can't sell 2 watches in 1
+            go." The bar could move them, export them and delete them, and
+            the one verb a shop uses every day was not on it.
+
+            Withheld on an all-matching selection for the same reason
+            Delete is: the bar would say 312 and sell the 25 on screen.
+          */}
+          {!allMatching && capabilities['sale:create'] && watches.length > 0 && (
+            <Button size="sm" variant="ghost" icon={<BadgeDollarSign className="h-4 w-4" />}
+              onClick={() => setSellOpen(true)}
+            >
+              <span className="sr-only sm:not-sr-only">Sell</span>
+            </Button>
+          )}
+
           {!allMatching && capabilities['watch:move'] && (
             <Button size="sm" variant="ghost" icon={<ArrowRightLeft className="h-4 w-4" />} onClick={() => setMoveOpen(true)}
               className="ml-auto md:ml-0">
@@ -186,6 +209,15 @@ export function BulkActionBar({
           <X className="h-4 w-4" aria-hidden />
         </button>
       </div>
+
+      <BulkSellModal
+        open={sellOpen}
+        watches={watches}
+        customers={customers}
+        salesPeople={salesPeople}
+        onClose={() => setSellOpen(false)}
+        onSold={onClear}
+      />
 
       <Modal
         open={moveOpen}

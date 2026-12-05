@@ -404,6 +404,59 @@ export async function moveWatches(
  * a photograph of their passport with nowhere to put it until the customer
  * record it belongs to exists.
  */
+/**
+ * One sale of several watches, booked as one act.
+ *
+ * Alex, with two rows ticked: "still can't sell 2 watches in 1 go."
+ *
+ * The ledger holds one row per watch — which is right, because a margin
+ * belongs to a piece and not to an invoice — but the screen had no way to
+ * say that two of those rows are the same sale. A dealer selling a pair
+ * to one buyer had to book them twice, inventing a second invoice number
+ * or reusing the first by hand, and the buyer's record then showed two
+ * unrelated purchases on the same afternoon.
+ *
+ * So the rows stay, and everything that makes them one sale is shared:
+ * the invoice number, the buyer, the date, the channel, who sold it.
+ * Only the amount is per watch, because splitting a total evenly across
+ * two pieces is how a margin stops meaning anything.
+ *
+ * ## One transaction, and one buyer
+ *
+ * `withTransaction` joins an outer transaction rather than opening a
+ * nested one, so every watch here is written inside this one and a
+ * failure on the second leaves the first unsold. Half a sale is worse
+ * than a refusal: the watch is gone from stock, the invoice is short,
+ * and nothing says which.
+ *
+ * The buyer is resolved once, by the first line, and the rest are given
+ * that id. Letting each line find its own would work — the first one's
+ * record is visible inside the transaction — but "work" there rests on
+ * the matcher agreeing with itself twice in a row, and the failure is a
+ * second customer record for the same person on the same invoice.
+ */
+export async function recordSaleBatch(
+  inputs: SaleCreateInput[], actor: SessionUser,
+): Promise<{ ids: string[]; customerId: string | null }> {
+  if (inputs.length === 0) throw new ValidationError('Choose at least one watch to sell.')
+
+  return withTransaction(async () => {
+    const ids: string[] = []
+    let customerId: string | null = inputs[0].customerId ?? null
+
+    for (const input of inputs) {
+      const sale = await recordSale({ ...input, customerId: customerId ?? input.customerId }, actor)
+      ids.push(sale.id)
+      customerId ??= sale.customerId
+    }
+
+    logger.info('batch sale recorded', {
+      sales: ids.length, invoiceNo: inputs[0].invoiceNo, customerId, actorId: actor.id,
+    })
+    return { ids, customerId }
+  })
+}
+
 export async function recordSale(
   input: SaleCreateInput, actor: SessionUser,
 ): Promise<{ id: string; customerId: string | null }> {
