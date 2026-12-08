@@ -5,9 +5,17 @@ Two files, and the application picks them up with no code change.
 | File | What it is | Status | Where it appears |
 | --- | --- | --- | --- |
 | `wordmark.svg` | The stacked lockup — ONE STREET over WATCHES | **Supplied** | Sidebar, top bar, mobile sheet, sign-in panel, trade partner bar |
+| `wordmark.png` | The same lockup, rasterised at 1240×260 | **Generated** | Product listings, which are PDFs |
 | `monogram.svg` | The interlocking OS symbol | **Supplied** | Browser tab and bookmark, and the sidebar when it is collapsed |
 
-Both are the supplied artwork from the brand guidelines. They are never
+`wordmark.png` is the same artwork in another format, not a second drawing
+of it: pdf-lib cannot place an SVG, and a product listing is a PDF. Regenerate
+it from the SVG whenever the SVG changes, at twice the size it is set at — 132
+points across on the page, so 1240 pixels wide is comfortable at print
+resolution. Nothing reads it but `src/server/services/listing-pdf.ts`, which
+falls back to typesetting the name when the file is absent.
+
+The SVGs are the supplied artwork from the brand guidelines. They are never
 retyped or redrawn — until one is here, the application typesets the name in
 the house manner instead, which is deliberately not a reproduction of the
 mark. The two are checked for independently, so having one and not the other

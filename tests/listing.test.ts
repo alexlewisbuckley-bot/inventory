@@ -76,14 +76,41 @@ describe('the total', () => {
 })
 
 describe('the document', () => {
-  it('prints which list it is, under the title', () => {
-    // Two lists of the same watches differ only in their figures, and the
-    // figures are the part somebody acts on.
-    expect(pdf).toContain('const basis = `${LISTING_BASIS_LABELS[document.basis]} list`')
+  it('prints which list it is, where the eye lands first', () => {
+    /*
+     * Two lists of the same watches differ only in their figures, and the
+     * figures are the part somebody acts on. Set in the house sage at the
+     * top right, in capitals, so it is read before the prices are.
+     */
+    expect(pdf).toContain('const basis = `${LISTING_BASIS_LABELS[document.basis].toUpperCase()} LIST`')
+    expect(pdf).toContain('draw(pen, basis, { size: 9, font: pen.bold, colour: SAGE')
   })
 
   it('says on application rather than printing a zero', () => {
-    expect(pdf).toContain("line.priceMinor === null ? 'On application'")
+    expect(pdf).toContain("const priceText = line.priceMinor === null\n      ? 'On application'")
+  })
+
+  it('uses the supplied mark, and falls back to the name without it', () => {
+    /*
+     * The brand README's rule is that the mark is never retyped or
+     * redrawn. A PNG of the supplied SVG is a format conversion and is
+     * neither; typesetting the name is what the application already does
+     * when artwork is missing.
+     */
+    expect(pdf).toContain("join(process.cwd(), 'public', 'brand', 'wordmark.png')")
+    expect(pdf).toContain('} catch {\n    return null\n  }')
+    expect(pdf).toContain("draw(pen, 'ONE STREET', { size: 24, font: pen.serif })")
+  })
+
+  it('names the list again on a page that is not the first', () => {
+    // A second page of nothing but rows is a sheet of watches belonging
+    // to nobody.
+    expect(pdf).toContain('function runningHead(pen: Pen, document: ListingDocument)')
+    expect(pdf).toContain("draw(pen, 'continued'")
+  })
+
+  it('numbers the pages once it knows how many there are', () => {
+    expect(pdf).toContain('pages > 1\n      ? `${basisLabel} · page ${index + 1} of ${pages}`')
   })
 
   it('does not print a total of nothing', () => {
