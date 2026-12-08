@@ -1,11 +1,12 @@
 'use client'
 import { useState } from 'react'
 import { useRouter } from 'next/navigation'
-import { ArrowRightLeft, BadgeDollarSign, Download, Trash2, X } from 'lucide-react'
+import { ArrowRightLeft, BadgeDollarSign, Download, FileText, Trash2, X } from 'lucide-react'
 import { Button, Modal, SelectField, TextareaField, ConfirmDialog, useToast } from '@/components/ui'
 import { moveWatchesAction, deleteWatchAction, restoreWatchAction } from '@/app/actions/watches'
 import { GroupPostBatch } from './GroupPostBatch'
 import { BulkSellModal, type SellableWatch } from './BulkSellModal'
+import { ListingModal, type ListableWatch } from './ListingModal'
 import type { Capability } from '@/lib/permissions'
 
 /**
@@ -21,7 +22,7 @@ export function BulkActionBar({
   count: number
   watchIds: string[]
   /** The selected rows themselves, for the verbs that need more than an id. */
-  watches?: SellableWatch[]
+  watches?: Array<SellableWatch & Pick<ListableWatch, 'tradePriceGbp'>>
   customers?: Array<{ id: string; name: string }>
   salesPeople?: Array<{ id: string; name: string }>
   locations: Array<{ id: string; name: string }>
@@ -42,6 +43,7 @@ export function BulkActionBar({
   const router = useRouter()
   const [moveOpen, setMoveOpen] = useState(false)
   const [sellOpen, setSellOpen] = useState(false)
+  const [listOpen, setListOpen] = useState(false)
   const [deleteOpen, setDeleteOpen] = useState(false)
   const [busy, setBusy] = useState(false)
   const [destination, setDestination] = useState('')
@@ -181,6 +183,24 @@ export function BulkActionBar({
             </Button>
           )}
 
+          {/*
+            Alex: "multi select watches and generate a PDF format product
+            listing based on either trade or retail with margin
+            modification where applicable."
+
+            Behind the permission that governs what a watch is asked for,
+            because the document is nothing but those figures laid out to
+            be sent outside the building. Picked rows only, like the rest
+            of the destructive-or-outward verbs.
+          */}
+          {!allMatching && capabilities['revenue:read'] && watches.length > 0 && (
+            <Button size="sm" variant="ghost" icon={<FileText className="h-4 w-4" />}
+              onClick={() => setListOpen(true)}
+            >
+              <span className="sr-only sm:not-sr-only">Listing</span>
+            </Button>
+          )}
+
           {!allMatching && capabilities['watch:move'] && (
             <Button size="sm" variant="ghost" icon={<ArrowRightLeft className="h-4 w-4" />} onClick={() => setMoveOpen(true)}
               className="ml-auto md:ml-0">
@@ -209,6 +229,12 @@ export function BulkActionBar({
           <X className="h-4 w-4" aria-hidden />
         </button>
       </div>
+
+      <ListingModal
+        open={listOpen}
+        watches={watches}
+        onClose={() => setListOpen(false)}
+      />
 
       <BulkSellModal
         open={sellOpen}
