@@ -470,6 +470,7 @@ export function InventoryList({
               model: watch.model,
               brandName: watch.brandName,
               estSaleGbp: watch.estSaleGbp ?? null,
+              tradePriceGbp: watch.tradePriceGbp ?? null,
             }))}
           customers={customers}
           salesPeople={salesPeople}
