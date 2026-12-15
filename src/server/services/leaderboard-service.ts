@@ -1,4 +1,5 @@
 import { randomBytes } from 'node:crypto'
+import { PUBLIC_IMAGE_SQL } from '../db/predicates'
 import { and, asc, eq, inArray, sql } from 'drizzle-orm'
 import { db, withTransaction } from '../db/client'
 import {
@@ -168,7 +169,7 @@ async function loadFull(where: ReturnType<typeof eq>): Promise<LeaderboardFull |
       // Held means the order says so AND the watch agrees, as everywhere else.
       holdLive: sql<boolean>`coalesce(${partnerOrders.status} = 'PLACED' and ${watches.status} = 'RESERVED', false)`,
       stockNo: watches.stockNo,
-      imageId: sql<string | null>`(SELECT i.id FROM watch_images i WHERE i.watch_id = partner_leaderboard_prizes.watch_id AND i.kind = 'WATCH' ORDER BY i.sort_order, i.created_at LIMIT 1)`,
+      imageId: sql<string | null>`(SELECT i.id FROM watch_images i WHERE i.watch_id = partner_leaderboard_prizes.watch_id AND ${PUBLIC_IMAGE_SQL} ORDER BY i.sort_order, i.created_at LIMIT 1)`,
     }).from(partnerLeaderboardPrizes)
       .leftJoin(partnerOrders, eq(partnerOrders.id, partnerLeaderboardPrizes.orderId))
       .leftJoin(watches, eq(watches.id, partnerLeaderboardPrizes.watchId))
@@ -730,7 +731,7 @@ export async function getPrizeImage(shareToken: string, imageId: string) {
     FROM watch_images i
     JOIN partner_leaderboards b ON b.share_token = ${shareToken}
     JOIN watches w ON w.id = i.watch_id
-    WHERE i.id = ${imageId} AND i.kind = 'WATCH' AND w.deleted_at IS NULL
+    WHERE i.id = ${imageId} AND ${PUBLIC_IMAGE_SQL} AND w.deleted_at IS NULL
       AND (
         w.status = 'IN_STOCK'
         OR EXISTS (SELECT 1 FROM partner_leaderboard_prizes p WHERE p.leaderboard_id = b.id AND p.watch_id = w.id)

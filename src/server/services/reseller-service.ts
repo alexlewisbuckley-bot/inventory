@@ -1,4 +1,5 @@
 import { randomBytes } from 'node:crypto'
+import { PUBLIC_IMAGE_SQL, publiclyVisibleImage } from '../db/predicates'
 import { and, asc, count, desc, eq, inArray, isNotNull, isNull, or, sql } from 'drizzle-orm'
 import type { z } from 'zod'
 import { db, withTransaction } from '../db/client'
@@ -471,11 +472,11 @@ export async function getShopWindow(key: string, rates: RateTable): Promise<Shop
       // query names the one kind that is meant to be seen.
       imageIds: sql<string[]>`coalesce((
         SELECT array_agg(i.id ORDER BY i.sort_order, i.created_at)
-        FROM watch_images i WHERE i.watch_id = watches.id AND i.kind = 'WATCH'
+        FROM watch_images i WHERE i.watch_id = watches.id AND ${PUBLIC_IMAGE_SQL}
       ), ARRAY[]::text[])`,
       imageId: sql<string | null>`(
         SELECT i.id FROM watch_images i
-        WHERE i.watch_id = watches.id AND i.kind = 'WATCH'
+        WHERE i.watch_id = watches.id AND ${PUBLIC_IMAGE_SQL}
         ORDER BY i.sort_order, i.created_at
         LIMIT 1
       )`,
@@ -587,7 +588,7 @@ export async function getShopImage(key: string, imageId: string) {
       // The listing only ever offers WATCH ids, but this door is reachable
       // with any id at all, so it refuses on its own terms rather than
       // trusting the page that linked to it.
-      eq(watchImages.kind, 'WATCH'),
+      publiclyVisibleImage(['WATCH']),
       ...onOffer(),
     ))
     .limit(1)
@@ -872,7 +873,7 @@ export async function getTradeRoom(token: string): Promise<TradeRoom | null> {
        */
       imageIds: sql<string[]>`coalesce((
         SELECT array_agg(i.id ORDER BY i.sort_order, i.created_at)
-        FROM watch_images i WHERE i.watch_id = watches.id AND i.kind = 'WATCH'
+        FROM watch_images i WHERE i.watch_id = watches.id AND ${PUBLIC_IMAGE_SQL}
       ), ARRAY[]::text[])`,
       /*
        * And the trade shots, carried separately rather than mixed in. A
@@ -882,7 +883,11 @@ export async function getTradeRoom(token: string): Promise<TradeRoom | null> {
        */
       tradeImageIds: sql<string[]>`coalesce((
         SELECT array_agg(i.id ORDER BY i.sort_order, i.created_at)
-        FROM watch_images i WHERE i.watch_id = watches.id AND i.kind = 'TRADE'
+        -- The origin here too: a scan of somebody's paperwork is no more
+        -- the trade's to see than the website's, so there is one rule
+        -- rather than a map of which rooms are exempt.
+        FROM watch_images i WHERE i.watch_id = watches.id
+          AND i.kind = 'TRADE' AND i.origin = 'UPLOAD'
       ), ARRAY[]::text[])`,
     })
     .from(watches)
@@ -902,7 +907,7 @@ export async function getTradeRoom(token: string): Promise<TradeRoom | null> {
        */
       sql`EXISTS (
         SELECT 1 FROM watch_images i
-        WHERE i.watch_id = watches.id AND i.kind IN ('WATCH', 'TRADE')
+        WHERE i.watch_id = watches.id AND i.kind IN ('WATCH', 'TRADE') AND i.origin = 'UPLOAD'
       )`,
     ))
     .orderBy(asc(brands.name), asc(watches.model))

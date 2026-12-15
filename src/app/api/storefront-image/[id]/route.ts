@@ -1,6 +1,7 @@
 import { and, eq, inArray, isNull } from 'drizzle-orm'
 import { db } from '@/server/db/client'
 import { watchImages, watches } from '@/server/db/schema'
+import { publiclyVisibleImage } from '@/server/db/predicates'
 
 export const dynamic = 'force-dynamic'
 
@@ -39,7 +40,13 @@ export async function GET(
     .innerJoin(watches, eq(watches.id, watchImages.watchId))
     .where(and(
       eq(watchImages.id, params.id),
-      eq(watchImages.kind, 'WATCH'),
+      /*
+       * Kind and origin both, through the shared rule.
+       *
+       * Kind alone let a scanning photograph through: it contains a
+       * watch, so it is WATCH, so it was served. See migration 0082.
+       */
+      publiclyVisibleImage(['WATCH']),
       inArray(watches.status, [...HELD]),
       isNull(watches.deletedAt),
     ))

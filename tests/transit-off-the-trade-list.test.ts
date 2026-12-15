@@ -66,7 +66,7 @@ describe('a reseller is offered only what we hold', () => {
     // listing should not still serve its photograph or take an enquiry.
     // One door names WATCH, the other the pair; both then apply the
     // availability predicate rather than trusting the page that linked in.
-    expect(reseller).toMatch(/eq\(watchImages\.kind, 'WATCH'\),\n\s+\.\.\.onOffer\(\)/)
+    expect(reseller).toMatch(/publiclyVisibleImage\(\['WATCH'\]\),\n\s+\.\.\.onOffer\(\)/)
     expect(reseller).toMatch(/inArray\(watchImages\.kind, \['WATCH', 'TRADE'\]\),\n\s+\.\.\.onOffer\(\)/)
     expect(reseller).toMatch(/eq\(watches\.id, watchId\), \.\.\.onOffer\(\)/)
   })

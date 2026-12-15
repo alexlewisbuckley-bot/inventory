@@ -171,7 +171,12 @@ describe('what a partner is shown', () => {
      * asking a negotiated price with a record picture on it undercuts the
      * price it is asking.
      */
-    expect(service).toContain("i.kind = 'WATCH'")
+    /*
+     * Through the shared rule now, which carries the kind and where the
+     * photograph came from. A scan of somebody's paperwork contains a
+     * watch and was published on the strength of it; see migration 0082.
+     */
+    expect(service).toContain('${PUBLIC_IMAGE_SQL}')
     expect(service).not.toMatch(/kind IN \('WATCH', 'TRADE'\)/)
     expect(service).toContain("${watchImages.kind} = 'WATCH'")
   })

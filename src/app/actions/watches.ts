@@ -5,6 +5,8 @@ import { rateLimit, LIMITS } from '@/server/auth/rate-limit'
 import {
   brokerageAmendSchema, brokerageSchema, commissionToSaleSchema, saleToCommissionSchema,
 } from '@/lib/validation'
+import { IMAGE_ORIGINS, type ImageOrigin } from '@/lib/enums'
+import { setImageOrigin } from '@/server/services/image-service'
 import {
   createWatch, updateWatch, moveWatches, recordSale, deleteWatch, restoreWatch,
   setWatchStatus, voidSale,
@@ -828,5 +830,53 @@ export async function markSalePaidAction(saleId: string): Promise<ActionState> {
     return { ok: true, message: 'Marked as paid in full.' }
   } catch (error) {
     return toState(error, 'Could not record the payment.')
+  }
+}
+
+/**
+ * Confirm a watch's photographs for the website, or take them off it.
+ *
+ * Alex, with a storefront page showing a phone snap of a watch in its box
+ * beside its warranty card: "please make sure these images scanned dont
+ * make themselves shown on website at any costs ... fix and rectify this
+ * issue."
+ *
+ * Rectifying is the half a migration cannot do. Every photograph written
+ * before this existed is marked UNKNOWN, because there is no signal in
+ * those rows that separates a product shot from a scan — both are
+ * `kind = 'WATCH'`, both written by the same code, often in the same
+ * second. Unknown is not published, so the trade catalogue and the
+ * partner portals go quiet until somebody says which are which.
+ *
+ * This is how they say it: one press per watch, from the gallery where
+ * the photographs are actually on screen and the question can be
+ * answered by looking. A scan can be sent back the same way, which is
+ * the control Alex was really asking for — a photograph that should
+ * never have been public, off the website, now.
+ */
+export async function setImageOriginAction(
+  imageIds: string[],
+  origin: ImageOrigin,
+): Promise<ActionState & { changed?: number }> {
+  const actor = await requireCapability('watch:update')
+  rateLimit({ key: `mutate:${actor.id}`, ...LIMITS.mutation })
+
+  if (imageIds.length === 0) return { ok: false, message: 'No photographs chosen.' }
+  if (!(IMAGE_ORIGINS as readonly string[]).includes(origin)) {
+    return { ok: false, message: 'That is not something a photograph can be.' }
+  }
+
+  try {
+    const changed = await setImageOrigin(imageIds, origin, actor)
+    refreshLedger()
+    return {
+      ok: true,
+      changed,
+      message: origin === 'UPLOAD'
+        ? `${changed} ${changed === 1 ? 'photograph' : 'photographs'} confirmed for the website.`
+        : `${changed} ${changed === 1 ? 'photograph' : 'photographs'} taken off the website.`,
+    }
+  } catch (error) {
+    return toState(error, 'Those photographs could not be changed.')
   }
 }

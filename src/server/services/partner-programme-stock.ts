@@ -1,4 +1,5 @@
 import { and, asc, eq, isNull, sql } from 'drizzle-orm'
+import { PUBLIC_IMAGE_SQL, publiclyVisibleImage } from '../db/predicates'
 import { onHandStock } from '../db/predicates'
 import { db } from '../db/client'
 import { brands, partnerAgents, partners, watches } from '../db/schema'
@@ -57,7 +58,7 @@ export async function stockForAgent(token: string, capBase: number): Promise<Age
       tradeBase: watches.tradePriceGbp,
       imageIds: sql<string[]>`coalesce((
         SELECT array_agg(i.id ORDER BY i.sort_order, i.created_at)
-        FROM watch_images i WHERE i.watch_id = watches.id AND i.kind = 'WATCH'
+        FROM watch_images i WHERE i.watch_id = watches.id AND ${PUBLIC_IMAGE_SQL}
       ), ARRAY[]::text[])`,
     })
     .from(watches)
@@ -69,7 +70,7 @@ export async function stockForAgent(token: string, capBase: number): Promise<Age
       onHandStock(),
       sql`EXISTS (
         SELECT 1 FROM watch_images i
-        WHERE i.watch_id = watches.id AND i.kind = 'WATCH'
+        WHERE i.watch_id = watches.id AND ${PUBLIC_IMAGE_SQL}
       )`,
     ))
     .orderBy(asc(watches.estSaleGbp))
@@ -115,7 +116,7 @@ export async function agentImage(token: string, imageId: string) {
     ))
     .where(and(
       eq(watchImages.id, imageId),
-      eq(watchImages.kind, 'WATCH'),
+      publiclyVisibleImage(['WATCH']),
       isNull(watches.deletedAt),
       onHandStock(),
     ))

@@ -301,6 +301,16 @@ export function PhotoIntake({ candidates, initialFiles }: {
           body.set('file', file)
           body.set('watchId', watchId)
           body.set('kind', item.kind)
+          /*
+           * Dropped here to be read, so never public.
+           *
+           * Alex, with a storefront page showing a phone snap of a watch in
+           * its box beside its warranty card: "these images scanned dont
+           * make themselves shown on website at any costs". A scanning
+           * photograph contains a watch and is classified WATCH quite
+           * correctly, so the kind could never hold this line.
+           */
+          body.set('origin', 'SCAN')
           if (clears.has(`${item.key}:${watchId}`)) body.set('replace', 'true')
           body.set('width', String(width))
           body.set('height', String(height))

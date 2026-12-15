@@ -255,7 +255,8 @@ describe('the two doors', () => {
     // ids, from a link somebody was sent in January.
     const fn = stock.slice(stock.indexOf('export async function agentImage'))
     expect(fn).toContain('eq(partnerAgents.token, token)')
-    expect(fn).toContain("eq(watchImages.kind, 'WATCH')")
+    // The shared rule, which names the kind and the origin both.
+    expect(fn).toContain("publiclyVisibleImage(['WATCH'])")
   })
 })
 

@@ -1,3 +1,4 @@
+import { PUBLIC_IMAGE_SQL } from '../db/predicates'
 import { randomBytes } from 'node:crypto'
 import { onHandStock } from '../db/predicates'
 import { and, asc, desc, eq, isNull, sql } from 'drizzle-orm'
@@ -216,7 +217,7 @@ export async function getPortalRoom(token: string): Promise<PortalRoom | null> {
        */
       imageIds: sql<string[]>`coalesce((
         SELECT array_agg(i.id ORDER BY i.sort_order, i.created_at)
-        FROM watch_images i WHERE i.watch_id = watches.id AND i.kind = 'WATCH'
+        FROM watch_images i WHERE i.watch_id = watches.id AND ${PUBLIC_IMAGE_SQL}
       ), ARRAY[]::text[])`,
     })
     .from(watches)
@@ -236,7 +237,7 @@ export async function getPortalRoom(token: string): Promise<PortalRoom | null> {
        */
       sql`EXISTS (
         SELECT 1 FROM watch_images i
-        WHERE i.watch_id = watches.id AND i.kind = 'WATCH'
+        WHERE i.watch_id = watches.id AND ${PUBLIC_IMAGE_SQL}
       )`,
     ))
     .orderBy(asc(brands.name), asc(watches.model))
@@ -599,7 +600,7 @@ export async function stockForPartner(partnerId: string): Promise<PortalItem[]> 
       tradeGbp: watches.tradePriceGbp,
       imageIds: sql<string[]>`coalesce((
         SELECT array_agg(i.id ORDER BY i.sort_order, i.created_at)
-        FROM watch_images i WHERE i.watch_id = watches.id AND i.kind = 'WATCH'
+        FROM watch_images i WHERE i.watch_id = watches.id AND ${PUBLIC_IMAGE_SQL}
       ), ARRAY[]::text[])`,
     })
     .from(watches)
@@ -609,7 +610,7 @@ export async function stockForPartner(partnerId: string): Promise<PortalItem[]> 
       sql`${watches.estSaleGbp} IS NOT NULL`,
       sql`EXISTS (
         SELECT 1 FROM watch_images i
-        WHERE i.watch_id = watches.id AND i.kind = 'WATCH'
+        WHERE i.watch_id = watches.id AND ${PUBLIC_IMAGE_SQL}
       )`,
     ))
     .orderBy(asc(brands.name), asc(watches.model))

@@ -10,7 +10,7 @@ import {
   CAMPAIGN_KINDS, CAMPAIGN_STATUSES, PROGRAMME_KINDS, PROGRAMME_STATUSES,
   ENTITY_TYPES, ID_CHECK_STATUSES, ID_DOCUMENT_KINDS, PARTNER_ORDER_STATUSES,
   TRADE_ENQUIRY_KINDS, TRADE_ENQUIRY_STATUSES,
-  ENQUIRY_DELIVERY, IMAGE_KINDS, LEAD_SOURCES, LOCATION_TYPES, NOTIFICATION_TYPES,
+  ENQUIRY_DELIVERY, IMAGE_KINDS, IMAGE_ORIGINS, LEAD_SOURCES, LOCATION_TYPES, NOTIFICATION_TYPES,
   OFFER_STATUSES, OWNER_TYPES, type OverheadCadence, type OverheadCategory,
   EXTRACTION_METHODS, PAYMENT_STATUSES, PAYMENT_TERMS, PRIORITIES, PRODUCT_TYPES,
   REQUEST_ENQUIRY_STATUSES, REQUEST_STATUSES,
@@ -1299,6 +1299,17 @@ export const watchImages = pgTable(
     id: text('id').primaryKey(),
     watchId: text('watch_id').notNull().references(() => watches.id, { onDelete: 'cascade' }),
     kind: text('kind', { enum: IMAGE_KINDS }).notNull().default('WATCH'),
+    /**
+     * Where it came from, which decides whether the public may see it.
+     *
+     * `kind` says what is in the picture; this says whether anybody chose
+     * to publish it. A photograph taken to be read contains a watch, is
+     * classified WATCH quite correctly, and was published on the strength
+     * of that — see migration 0082. UNKNOWN is everything written before
+     * the column existed and is not public, because there is no signal in
+     * those rows that separates a product shot from a scan.
+     */
+    origin: text('origin', { enum: IMAGE_ORIGINS }).notNull().default('UNKNOWN'),
     mimeType: text('mime_type').notNull(),
     byteSize: integer('byte_size').notNull(),
     width: integer('width'),

@@ -288,6 +288,16 @@ export function PurchaseForm({ brands, suppliers }: PurchaseFormProps) {
           body.set('file', photo.file)
           body.set('watchId', firstWatch)
           body.set('kind', photo.kind)
+          /*
+           * Dropped here to be read, so never public.
+           *
+           * Alex, with a storefront page showing a phone snap of a watch in
+           * its box beside its warranty card: "these images scanned dont
+           * make themselves shown on website at any costs". A scanning
+           * photograph contains a watch and is classified WATCH quite
+           * correctly, so the kind could never hold this line.
+           */
+          body.set('origin', 'SCAN')
           await fetch('/api/images/upload', { method: 'POST', body }).catch(() => null)
         }
       }

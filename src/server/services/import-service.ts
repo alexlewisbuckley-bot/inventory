@@ -744,6 +744,15 @@ async function attachOwnPhotographs(
         id: newId('img'),
         watchId: watch.id,
         kind: 'WATCH',
+        /*
+         * The tray's own crop, cut out of a photograph taken to be read.
+         *
+         * It is the best picture of that watch anybody has at the moment
+         * of booking in, and it is still a scan: shot on whatever surface
+         * the delivery landed on. It goes in the gallery, never on the
+         * website, until somebody confirms it there.
+         */
+        origin: 'SCAN',
         mimeType: match[1].toLowerCase(),
         data: Buffer.from(match[2], 'base64'),
         byteSize: Buffer.from(match[2], 'base64').byteLength,

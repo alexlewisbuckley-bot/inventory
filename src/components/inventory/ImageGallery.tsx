@@ -1,11 +1,12 @@
 'use client'
+import { useRouter } from 'next/navigation'
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { Camera, CreditCard, Handshake, Library, Loader2, Trash2, Upload, X } from 'lucide-react'
+import { Camera, CreditCard, EyeOff, Globe, Handshake, Library, Loader2, Trash2, Upload, X } from 'lucide-react'
 import { cn } from '@/lib/cn'
 import { Button, ConfirmDialog, Lightbox, Modal, openerProps, useLightbox, useToast } from '@/components/ui'
 import { downscaleImage, isUploadableImage } from '@/lib/downscale'
-import { useLibraryImageAction } from '@/app/actions/watches'
-import { IMAGE_KIND_LABELS, type ImageKind } from '@/lib/enums'
+import { setImageOriginAction, useLibraryImageAction } from '@/app/actions/watches'
+import { IMAGE_KIND_LABELS, type ImageKind , type ImageOrigin } from '@/lib/enums'
 
 /** One photograph on the shelf for this watch's reference. */
 interface LibraryImage {
@@ -17,6 +18,8 @@ interface LibraryImage {
 export interface GalleryImage {
   id: string
   kind: ImageKind
+  /** Whether the public may be shown it. See migration 0082. */
+  origin: ImageOrigin
   caption: string | null
   byteSize: number
 }
@@ -36,6 +39,8 @@ export function ImageGallery({ watchId, initial, canEdit }: {
 }) {
   const toast = useToast()
   const [images, setImages] = useState(initial)
+  const router = useRouter()
+  const [publishing, setPublishing] = useState(false)
   const [uploading, setUploading] = useState<ImageKind | null>(null)
   const [dragging, setDragging] = useState<ImageKind | null>(null)
   const [deleting, setDeleting] = useState<GalleryImage | null>(null)
@@ -109,7 +114,7 @@ export function ImageGallery({ watchId, initial, canEdit }: {
     // Added the way an upload is added, because to this watch it is simply
     // its photograph: nothing in the gallery says where it came from.
     setImages((current) => [...current, {
-      id: result.id!, kind: 'WATCH' as ImageKind, caption: null, byteSize: 0,
+      id: result.id!, kind: 'WATCH' as ImageKind, origin: 'UPLOAD' as ImageOrigin, caption: null, byteSize: 0,
     }])
     setBrowsing(false)
     toast.success('Photograph added')
@@ -129,6 +134,15 @@ export function ImageGallery({ watchId, initial, canEdit }: {
         body.set('file', file)
         body.set('watchId', watchId)
         body.set('kind', kind)
+        /*
+         * Chosen, so publishable.
+         *
+         * This gallery is the one place somebody deliberately puts a
+         * photograph on a watch — they picked the file and they picked
+         * the section it goes in. Everywhere else an image arrives to be
+         * read, and stays private. See migration 0082.
+         */
+        body.set('origin', 'UPLOAD')
         body.set('width', String(width))
         body.set('height', String(height))
         const response = await fetch('/api/images/upload', { method: 'POST', body })
@@ -160,6 +174,40 @@ export function ImageGallery({ watchId, initial, canEdit }: {
   // The hint on each of these says who sees it, because that is the only
   // thing somebody uploading needs to decide and the only thing that cannot
   // be undone by moving a file afterwards.
+  /*
+   * Confirming a watch's photographs for the website, or withdrawing them.
+   *
+   * Alex, with a storefront page showing a phone snap of a watch in its
+   * box beside its warranty card: "these images scanned dont make
+   * themselves shown on website at any costs ... fix and rectify this
+   * issue."
+   *
+   * The gallery is where this question can honestly be answered, because
+   * the photographs are on the screen while it is being asked. Nothing
+   * else in the system can tell a product shot from a scan — both are
+   * `kind = 'WATCH'`, both written by the same code — and neither could
+   * a migration, which is why everything that predates the column is
+   * unpublished until somebody looks.
+   */
+  const publish = async (ids: string[], origin: ImageOrigin) => {
+    if (ids.length === 0) return
+    setPublishing(true)
+    const result = await setImageOriginAction(ids, origin)
+    setPublishing(false)
+    if (!result.ok) {
+      toast.error('That could not be changed', result.message)
+      return
+    }
+    setImages((current) => current.map((image) => (
+      ids.includes(image.id) ? { ...image, origin } : image
+    )))
+    toast.success(
+      origin === 'UPLOAD' ? 'On the website' : 'Off the website',
+      result.message,
+    )
+    router.refresh()
+  }
+
   const sections: Array<{ kind: ImageKind; icon: typeof Camera; hint: string }> = [
     {
       kind: 'WATCH',
@@ -188,9 +236,41 @@ export function ImageGallery({ watchId, initial, canEdit }: {
                 <h3 className="text-caption font-semibold text-content-secondary">
                   {IMAGE_KIND_LABELS[kind]}
                   {forKind.length > 0 && <span className="ml-1.5 text-content-primary">({forKind.length})</span>}
+                  {/*
+                    Said only where it decides something. CARD and
+                    DOCUMENT never leave the building whatever their
+                    origin, so a badge on them would be noise.
+                  */}
+                  {canEdit && kind !== 'CARD' && forKind.some((i) => i.origin !== 'UPLOAD') && (
+                    <span className="ml-2 rounded-sm bg-state-gold/15 px-1.5 py-0.5 text-micro font-semibold uppercase tracking-wide text-state-gold">
+                      {forKind.filter((i) => i.origin !== 'UPLOAD').length} not on the website
+                    </span>
+                  )}
                 </h3>
                 {canEdit && forKind.length > 0 && (
                   <div className="flex items-center gap-1">
+                    {/*
+                      Rectification, in bulk.
+
+                      Every row written before migration 0082 is UNKNOWN and
+                      therefore off the website, which is the safe reading but
+                      puts honest product shots in the same bucket as scans.
+                      Without this the only way back is one picture at a time
+                      on every watch in the book, so there is a control that
+                      clears a whole section once somebody has looked at it.
+                    */}
+                    {kind !== 'CARD' && forKind.some((i) => i.origin !== 'UPLOAD') && (
+                      <Button
+                        size="sm" variant="ghost" loading={publishing}
+                        icon={<Globe className="h-3.5 w-3.5" />}
+                        onClick={() => void publish(
+                          forKind.filter((i) => i.origin !== 'UPLOAD').map((i) => i.id),
+                          'UPLOAD',
+                        )}
+                      >
+                        Publish all
+                      </Button>
+                    )}
                     {kind === 'WATCH' && (
                       <Button
                         size="sm" variant="ghost"
@@ -360,6 +440,41 @@ export function ImageGallery({ watchId, initial, canEdit }: {
                         >
                           <Trash2 className="h-3.5 w-3.5" aria-hidden />
                         </button>
+                      )}
+                      {/*
+                        One picture, one answer.
+
+                        Off-the-website shows without hovering, because that
+                        is the state somebody is looking for; on-the-website
+                        only on hover, because it is the ordinary case and a
+                        badge on every tile would be wallpaper. CARD and
+                        DOCUMENT are never public whatever their origin, so
+                        they get no control to mislead anybody with.
+                      */}
+                      {canEdit && image.kind !== 'CARD' && (
+                        image.origin === 'UPLOAD' ? (
+                          <button
+                            type="button"
+                            disabled={publishing}
+                            onClick={() => void publish([image.id], 'SCAN')}
+                            title="Take this off the website"
+                            className="absolute inset-x-1 bottom-1 flex items-center justify-center gap-1 rounded-sm bg-navy-900/70 px-1.5 py-1 text-micro font-semibold uppercase tracking-wide text-white opacity-0 transition-opacity hover:bg-state-danger focus-visible:opacity-100 group-hover:opacity-100 disabled:opacity-60"
+                          >
+                            <EyeOff className="h-3 w-3" aria-hidden />
+                            Take off
+                          </button>
+                        ) : (
+                          <button
+                            type="button"
+                            disabled={publishing}
+                            onClick={() => void publish([image.id], 'UPLOAD')}
+                            title="Put this on the website"
+                            className="absolute inset-x-1 bottom-1 flex items-center justify-center gap-1 rounded-sm bg-state-gold/90 px-1.5 py-1 text-micro font-semibold uppercase tracking-wide text-navy-900 transition-colors hover:bg-state-gold disabled:opacity-60"
+                          >
+                            <Globe className="h-3 w-3" aria-hidden />
+                            Not on website
+                          </button>
+                        )
                       )}
                     </li>
                   ))}

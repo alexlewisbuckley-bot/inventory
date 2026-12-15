@@ -1,4 +1,5 @@
 import { and, eq, inArray, isNotNull, isNull, or, sql } from 'drizzle-orm'
+import { PUBLIC_IMAGE_SQL } from '../db/predicates'
 import { db } from '../db/client'
 import { brands, locations, watchImages, watches } from '../db/schema'
 import { getRateTable } from './fx-service'
@@ -225,7 +226,7 @@ export async function syncableWatches(): Promise<SyncWatch[]> {
       images: sql<Array<{ id: string; mediaId: string | null }>>`coalesce((
         SELECT json_agg(json_build_object('id', i.id, 'mediaId', i.shopify_media_id)
                         ORDER BY i.sort_order, i.created_at)
-        FROM watch_images i WHERE i.watch_id = ${watches.id} AND i.kind = 'WATCH'
+        FROM watch_images i WHERE i.watch_id = ${watches.id} AND ${PUBLIC_IMAGE_SQL}
       ), '[]'::json)`,
     })
     .from(watches)
