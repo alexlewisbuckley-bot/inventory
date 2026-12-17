@@ -282,6 +282,35 @@ export function matchPhotos(files: readonly string[], candidates: readonly Match
  * same value seventy-three times. Anything that does not say otherwise is
  * taken to be a photograph of the watch, which is what most of them are.
  */
+/**
+ * Which section a photograph that arrived to be read belongs in.
+ *
+ * Alex, three times, the last one with a gold Day-Date photographed beside
+ * its Rolex warranty card sitting in the Watch section of the gallery:
+ * "Image here is still going to the main image and not the trade image /
+ * warranty image which is really frustrating now."
+ *
+ * The reading classifies what it can see, and it is not wrong — that
+ * photograph does contain a watch, so WATCH is the honest answer to the
+ * question it was asked. The question was wrong. A picture taken on a
+ * counter to get a serial read is a record shot: it belongs where the
+ * other record shots are, and the Watch section is the one somebody fills
+ * on purpose with photographs meant to sell the piece.
+ *
+ * So paperwork is filed as the reading saw it — a warranty card is a
+ * warranty card — and anything the reading called a photograph of the
+ * watch is filed as a trade shot instead. Nothing arrives in the Watch
+ * section by accident; it is put there.
+ *
+ * This is the twin of the origin rule and not a replacement for it. Origin
+ * decides whether the public may see a picture; this decides which drawer
+ * it is in. Both were needed, and fixing only the first is why he had to
+ * say it three times.
+ */
+export function filedKind(read: ImageKind): ImageKind {
+  return read === 'WATCH' ? 'TRADE' : read
+}
+
 export function guessKind(file: string): ImageKind {
   // Whole words, not substrings: `IMG_01_card` has no word boundary before
   // `card` as a regular expression counts one, because an underscore is a

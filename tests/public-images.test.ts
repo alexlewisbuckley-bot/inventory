@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { IMAGE_ORIGINS, IMAGE_ORIGIN_LABELS, PUBLISHABLE_ORIGIN, type ImageOrigin } from '@/lib/enums'
+import { IMAGE_KINDS, IMAGE_ORIGINS, IMAGE_ORIGIN_LABELS, PUBLISHABLE_ORIGIN, type ImageOrigin } from '@/lib/enums'
+import { filedKind } from '@/lib/photo-match'
 
 /**
  * Where a photograph came from, and therefore whether the public may see it.
@@ -25,6 +26,20 @@ import { IMAGE_ORIGINS, IMAGE_ORIGIN_LABELS, PUBLISHABLE_ORIGIN, type ImageOrigi
  * one direction and a missing product shot in the other.
  */
 const read = (path: string) => readFileSync(join(process.cwd(), path), 'utf8')
+
+/**
+ * One function's body, bounded by its own closing brace.
+ *
+ * Slicing a fixed number of characters reads into whatever is declared
+ * next, which made a test about `setImageKind` pass or fail on the
+ * contents of `setImageOrigin` below it.
+ */
+function bodyOf(source: string, declaration: string): string {
+  const start = source.indexOf(declaration)
+  if (start === -1) return ''
+  const end = source.indexOf('\n}', start)
+  return source.slice(start, end === -1 ? undefined : end)
+}
 
 /** Every outward-facing query, named here so an absence can be checked. */
 const PUBLIC_READERS = [
@@ -155,8 +170,7 @@ describe('the write side', () => {
     // read. It becomes the watch's photograph because that is better than a
     // stock shot of the reference — but better for us, not for the shop.
     const source = read('src/server/services/import-service.ts')
-    const fn = source.slice(source.indexOf('attachOwnPhotographs'))
-    expect(fn.slice(0, 1200)).toMatch(/origin: 'SCAN'/)
+    expect(bodyOf(source, 'attachOwnPhotographs')).toMatch(/origin: 'SCAN'/)
   })
 })
 
@@ -268,5 +282,86 @@ describe('taking a photograph off the website', () => {
     const map = read('src/lib/shopify-map.ts')
     const fn = map.slice(map.indexOf('export function fingerprintFor'))
     expect(fn.slice(0, 900)).toMatch(/watch\.images\.map\(/)
+  })
+})
+
+/**
+ * Which drawer a photograph goes in.
+ *
+ * Alex, three times. The last one with a gold Day-Date photographed beside
+ * its Rolex warranty card, sitting in the Watch section: "Image here is
+ * still going to the main image and not the trade image / warranty image
+ * which is really frustrating now."
+ *
+ * The first two answers fixed whether a scan could be published. He was
+ * describing where it lands, which is a different thing and the one he
+ * could see. A reading classifies what is in the picture and is not wrong
+ * to call that photograph a watch; the Watch section is simply not for
+ * pictures nobody chose to put there.
+ */
+describe('where a photograph taken to be read is filed', () => {
+  it('files a photograph of the watch as a trade shot', () => {
+    expect(filedKind('WATCH')).toBe('TRADE')
+  })
+
+  it('leaves paperwork where the reading put it', () => {
+    // A warranty card is a warranty card, and moving it would lose the one
+    // classification worth having.
+    expect(filedKind('CARD')).toBe('CARD')
+    expect(filedKind('DOCUMENT')).toBe('DOCUMENT')
+    expect(filedKind('TRADE')).toBe('TRADE')
+  })
+
+  it('never returns the section the website leads with', () => {
+    // The whole rule, stated as the thing it guarantees.
+    for (const kind of IMAGE_KINDS) expect(filedKind(kind), kind).not.toBe('WATCH')
+  })
+
+  it.each([
+    ['src/components/inventory/ReadFromPhotos.tsx', 'adding an item from photographs'],
+    ['src/lib/purchase-reading.ts', 'buying one from photographs'],
+    ['src/server/services/import-service.ts', 'booking in a tray'],
+  ])('goes through the one rule: %s', (path) => {
+    const source = read(path)
+    expect(source).toMatch(/filedKind\(/)
+    // And no hand-written 'WATCH' left behind it, which is what three
+    // separate copies of this decision looked like.
+    expect(source).not.toMatch(/kind: 'WATCH'/)
+  })
+})
+
+describe('moving a photograph that is already filed wrong', () => {
+  it('can be moved without being thrown away', () => {
+    // Every scan predating the filing rule is under Watch. Delete and
+    // re-upload is the only other route and it loses the picture.
+    const service = read('src/server/services/image-service.ts')
+    expect(service).toMatch(/export async function setImageKind/)
+    const fn = bodyOf(service, 'export async function setImageKind')
+    expect(fn).toMatch(/recordAudit/)
+    // And the entry says which section it went to. "Moved" on its own
+    // records that something happened and not what, which is the one
+    // question somebody opens a history to ask.
+    expect(fn).toMatch(/IMAGE_KIND_LABELS\[kind\]/)
+  })
+
+  it('cannot publish anything on its own', () => {
+    // Which section a picture is in and whether the public may see it are
+    // two questions. Answering both with one control is how a scan reached
+    // the storefront to begin with.
+    const service = read('src/server/services/image-service.ts')
+    expect(bodyOf(service, 'export async function setImageKind')).not.toMatch(/origin/)
+  })
+
+  it('is behind the same gate as any other change to a watch', () => {
+    const action = read('src/app/actions/watches.ts')
+    const fn = action.slice(action.indexOf('export async function setImageKindAction'))
+    expect(fn.slice(0, 600)).toMatch(/requireCapability\('watch:update'\)/)
+    // A section that does not exist is refused rather than written.
+    expect(fn.slice(0, 600)).toMatch(/IMAGE_KINDS as readonly string\[\]/)
+  })
+
+  it('offers the move on the picture somebody is looking at', () => {
+    const gallery = read('src/components/inventory/ImageGallery.tsx')
+    expect(gallery).toMatch(/moveTo\(\[image\.id\], event\.target\.value as ImageKind\)/)
   })
 })

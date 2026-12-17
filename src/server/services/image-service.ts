@@ -7,6 +7,7 @@ import { newId } from '@/lib/ids'
 import { NotFoundError, ValidationError } from '@/lib/errors'
 import { logger } from '@/lib/logger'
 import type { SessionUser } from '../auth/session'
+import { IMAGE_KIND_LABELS } from '@/lib/enums'
 import type { ImageKind, ImageOrigin } from '@/lib/enums'
 
 /** Formats browsers render natively and that compress well for photographs. */
@@ -429,6 +430,52 @@ export async function removeLibraryImage(id: string, actor: SessionUser): Promis
  * question afterwards is never "what is published" — the page answers
  * that — but "who published it, and when".
  */
+/**
+ * Move a photograph into another section.
+ *
+ * The remedy for the ones already filed wrong, which is most of them: the
+ * filing rule only decides where a picture arriving now goes, and every
+ * scan taken before it existed is sitting in the Watch section. Without
+ * this the only way to move one is to delete it and upload it again,
+ * which loses the thing somebody wanted to keep.
+ *
+ * Moving out of WATCH never publishes anything, and moving into it does
+ * not either — origin is a separate question with its own control, and a
+ * picture dragged into the Watch section is still not on the website
+ * until somebody says so.
+ */
+export async function setImageKind(
+  imageIds: string[],
+  kind: ImageKind,
+  actor: SessionUser,
+): Promise<number> {
+  if (imageIds.length === 0) return 0
+
+  const rows = await db
+    .select({ id: watchImages.id, watchId: watchImages.watchId })
+    .from(watchImages)
+    .where(inArray(watchImages.id, imageIds))
+  if (rows.length === 0) return 0
+
+  await db.update(watchImages)
+    .set({ kind })
+    .where(inArray(watchImages.id, rows.map((row) => row.id)))
+
+  for (const watchId of new Set(rows.map((row) => row.watchId))) {
+    const count = rows.filter((row) => row.watchId === watchId).length
+    await recordAudit({
+      entityType: 'Watch',
+      entityId: watchId,
+      action: 'UPDATE',
+      actorId: actor.id,
+      summary: `${count} ${count === 1 ? 'photograph' : 'photographs'} moved to ${IMAGE_KIND_LABELS[kind]}`,
+    })
+  }
+
+  logger.info('image kind set', { images: rows.length, kind, actorId: actor.id })
+  return rows.length
+}
+
 export async function setImageOrigin(
   imageIds: string[],
   origin: ImageOrigin,

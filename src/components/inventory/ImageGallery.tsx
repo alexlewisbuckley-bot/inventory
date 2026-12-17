@@ -5,8 +5,8 @@ import { Camera, CreditCard, EyeOff, Globe, Handshake, Library, Loader2, Trash2,
 import { cn } from '@/lib/cn'
 import { Button, ConfirmDialog, Lightbox, Modal, openerProps, useLightbox, useToast } from '@/components/ui'
 import { downscaleImage, isUploadableImage } from '@/lib/downscale'
-import { setImageOriginAction, useLibraryImageAction } from '@/app/actions/watches'
-import { IMAGE_KIND_LABELS, type ImageKind , type ImageOrigin } from '@/lib/enums'
+import { setImageKindAction, setImageOriginAction, useLibraryImageAction } from '@/app/actions/watches'
+import { IMAGE_KINDS, IMAGE_KIND_LABELS, type ImageKind , type ImageOrigin } from '@/lib/enums'
 
 /** One photograph on the shelf for this watch's reference. */
 interface LibraryImage {
@@ -189,6 +189,30 @@ export function ImageGallery({ watchId, initial, canEdit }: {
    * a migration, which is why everything that predates the column is
    * unpublished until somebody looks.
    */
+  /**
+   * Put a photograph in the right section.
+   *
+   * Every scan taken before the filing rule existed is sitting under
+   * Watch, and that is the section the website leads with. Deleting and
+   * re-uploading is the only other way to move one, and it throws the
+   * picture away to do it.
+   */
+  const moveTo = async (ids: string[], kind: ImageKind) => {
+    if (ids.length === 0) return
+    setPublishing(true)
+    const result = await setImageKindAction(ids, kind)
+    setPublishing(false)
+    if (!result.ok) {
+      toast.error('That could not be moved', result.message)
+      return
+    }
+    setImages((current) => current.map((image) => (
+      ids.includes(image.id) ? { ...image, kind } : image
+    )))
+    toast.success(`Moved to ${IMAGE_KIND_LABELS[kind]}`, result.message)
+    router.refresh()
+  }
+
   const publish = async (ids: string[], origin: ImageOrigin) => {
     if (ids.length === 0) return
     setPublishing(true)
@@ -440,6 +464,29 @@ export function ImageGallery({ watchId, initial, canEdit }: {
                         >
                           <Trash2 className="h-3.5 w-3.5" aria-hidden />
                         </button>
+                      )}
+                      {/*
+                        Which drawer it is in, changeable here.
+
+                        A native select because it is a short closed list
+                        and the keyboard and the phone both already know
+                        what to do with one. Opposite the bin, so the two
+                        destructive-looking controls are not neighbours.
+                      */}
+                      {canEdit && (
+                        <select
+                          value={image.kind}
+                          disabled={publishing}
+                          aria-label="Which section this photograph is in"
+                          onChange={(event) => void moveTo([image.id], event.target.value as ImageKind)}
+                          className="absolute left-1 top-1 max-w-[7.5rem] cursor-pointer rounded-sm border-0 bg-navy-900/70 py-1 pl-1.5 pr-5 text-micro font-semibold uppercase tracking-wide text-white opacity-0 transition-opacity focus-visible:opacity-100 group-hover:opacity-100 disabled:opacity-60"
+                        >
+                          {IMAGE_KINDS.map((option) => (
+                            <option key={option} value={option} className="bg-surface-raised text-content-primary">
+                              {IMAGE_KIND_LABELS[option]}
+                            </option>
+                          ))}
+                        </select>
                       )}
                       {/*
                         One picture, one answer.

@@ -5,6 +5,7 @@ import { cn } from '@/lib/cn'
 import { downscaleImage, isUploadableImage } from '@/lib/downscale'
 import { IMAGE_KIND_LABELS, type ImageKind } from '@/lib/enums'
 import type { IntakeReadResponse, IntakeReading } from '@/app/api/intake/read/route'
+import { filedKind } from '@/lib/photo-match'
 
 /** A photograph held back for the watch that does not exist yet. */
 export interface HeldPhoto {
@@ -99,7 +100,11 @@ export function ReadFromPhotos({ enabled, onReading, onPhotos }: {
       const held = images.map((file, index) => {
         const url = URL.createObjectURL(file)
         urls.current.push(url)
-        return { file, kind: reading.imageKinds[index] ?? 'WATCH', url }
+        // Filed where a read photograph belongs, not where the reading
+        // classified it. See `filedKind`: the label below each picture
+        // then shows the section it is actually going into, before it
+        // goes anywhere.
+        return { file, kind: filedKind(reading.imageKinds[index] ?? 'WATCH'), url }
       })
       setPhotos(held)
       onPhotos(held)
