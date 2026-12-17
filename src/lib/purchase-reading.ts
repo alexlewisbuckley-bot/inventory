@@ -1,5 +1,6 @@
 import { ID_DOCUMENT_KINDS, type IdDocumentKind, type ImageKind } from './enums'
 import { formatEmiratesId, isValidEmiratesId } from './emirates-id'
+import { filedKind } from '@/lib/photo-match'
 
 /**
  * What the photographs said, and what the form should do about it.
@@ -131,7 +132,9 @@ export function kindsFor(count: number, said: readonly string[] | undefined): Im
   const valid: readonly string[] = ['WATCH', 'TRADE', 'CARD', 'DOCUMENT']
   return Array.from({ length: count }, (_, index) => {
     const kind = said?.[index]
-    return (valid.includes(kind as string) ? kind : 'WATCH') as ImageKind
+    // Through the filing rule, so a photograph of the watch lands among
+    // the trade shots rather than in the section the website leads with.
+    return filedKind((valid.includes(kind as string) ? kind : 'WATCH') as ImageKind)
   })
 }
 

@@ -277,7 +277,8 @@ export default async function WatchDetailPage({ params }: { params: { id: string
               <ImageGallery
                 watchId={watch.id}
                 initial={images.map((image) => ({
-                  id: image.id, kind: image.kind, caption: image.caption, byteSize: image.byteSize,
+                  id: image.id, kind: image.kind, origin: image.origin,
+                  caption: image.caption, byteSize: image.byteSize,
                 }))}
                 canEdit={can(user.role, 'watch:update')}
               />

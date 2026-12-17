@@ -72,7 +72,22 @@ export default async function ShopContentPage() {
     condition: watch.condition,
     boxPapers: watch.boxPapers,
     description: watch.description,
-    imageId: watch.primaryImageId ?? watch.tradeImageId,
+    /*
+     * What the website will lead with, and nothing else.
+     *
+     * This was `primaryImageId ?? tradeImageId`, which is two wrong
+     * answers on the one screen whose whole job is to show what the shop
+     * shows. `primaryImageId` leads with any picture of the watch, so a
+     * photograph dropped in to be read appeared here as the product
+     * shot — and then on the site, because the push used the same rule.
+     * The trade fallback is wrong a second way: no public surface has
+     * ever sent a trade photograph to the website, so a card previewing
+     * one was previewing something that could not happen.
+     *
+     * Null now means the site has no picture for this watch, which is
+     * the truth and is the thing worth seeing on this screen.
+     */
+    imageId: watch.publicImageId,
   }))
 
   /*
@@ -88,6 +103,16 @@ export default async function ShopContentPage() {
   const gaps = rows.map((row) => cardGaps(row))
   const noModel = gaps.filter((gap) => gap.includes('model')).length
   const noSize = gaps.filter((gap) => gap.includes('size')).length
+  /*
+   * And the gap nobody could see before.
+   *
+   * A watch with no published photograph goes onto the website with no
+   * picture — which is correct, and is the point: a scan is not a product
+   * shot and the site shows nothing rather than the wrong thing. But
+   * "nothing" is invisible from here unless it is counted, and this is
+   * the screen somebody is on when they are getting stock ready to sell.
+   */
+  const noPhoto = rows.filter((row) => !row.imageId).length
 
   return (
     <>
@@ -96,6 +121,18 @@ export default async function ShopContentPage() {
         title="Shop content"
         description="Everything the website shows about a watch, in one grid. Tab across, Enter to save. Emptiest first."
       />
+
+      {noPhoto > 0 && (
+        <p className="mb-4 rounded-md border border-state-warning/40 bg-state-warning/5 px-4 py-2.5 text-caption text-content-secondary">
+          <span className="font-semibold text-content-primary">
+            {noPhoto} of {rows.length} held watches would go on the website with no photograph.
+          </span>{' '}
+          Only a photograph somebody put on the watch on purpose is published — a
+          picture dropped in to be read is not, whatever it happens to show. Open
+          a watch and use Publish on its gallery, or add a proper shot, and it
+          reaches the site on the next push.
+        </p>
+      )}
 
       {(noModel > 0 || noSize > 0) && (
         <p className="mb-4 rounded-md border border-state-warning/40 bg-state-warning/5 px-4 py-2.5 text-caption text-content-secondary">

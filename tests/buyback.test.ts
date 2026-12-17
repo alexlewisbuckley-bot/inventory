@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
 import {
-  dueDateFor, inBase, monthlyFor, periodsElapsed, rateFor, shareOut,
+  dueDateFor, inBase, monthlyFor, periodsElapsed, periodsOnSettlement, rateFor, shareOut,
 } from '@/server/services/buyback-service'
 import { formatCurrency, RATE_SCALE, toBase } from '@/lib/currency'
 import { parseMoneyInput } from '@/lib/money'
@@ -406,5 +406,121 @@ describe('one month of interest', () => {
     const dialog = readFileSync('src/components/buybacks/BuybackManager.tsx', 'utf8')
     expect(dialog).toMatch(/formatCurrency\(monthly, currency\)/)
     expect(dialog).toMatch(/currency === BASE_CURRENCY \? '' : ` · \$\{money\(monthlyBase\)\} recorded`/)
+  })
+})
+
+/**
+ * Closing one out.
+ *
+ * Alex, looking at a loan of $50,000 at 2% a month that ran from 28
+ * November to its agreed date of 27 December and showed Earned $0: "once
+ * redeemed a buy-back this means it's been paid back interest and should
+ * add to sales."
+ *
+ * Two separate faults, and the first is the serious one. Interest accrues
+ * in whole months in arrears, so the first anniversary of a loan written
+ * on the 28th falls on the 28th — and a loan whose agreed date was the
+ * 27th was always one day short of earning anything at all. Redeeming
+ * exactly on the day agreed earned nothing, every time. Not a rounding:
+ * no charge was ever written, so there was nothing for the sales ledger
+ * to show and nothing for anybody to notice was missing.
+ *
+ * The second is that redemption left whatever charges did exist unpaid,
+ * for good. Only a hand-pressed button ever marked one paid, so a closed
+ * loan went on describing money owed by a customer who had settled and
+ * gone, and the reports counted it as billed but never as collected.
+ */
+describe('what a loan owes when it is settled', () => {
+  const start = new Date('2026-11-28T00:00:00Z')
+  const on = (iso: string) => new Date(`${iso}T00:00:00Z`)
+
+  it('charges the month a loan is redeemed in', () => {
+    // The case in front of Alex. Arrears says nought; the month they were
+    // in is a month they had.
+    expect(periodsElapsed(start, on('2026-12-16'))).toBe(0)
+    expect(periodsOnSettlement(start, on('2026-12-16'))).toBe(1)
+  })
+
+  it('earns something on a loan redeemed on the day agreed', () => {
+    // The bug, stated as the thing it broke. A term set to the day before
+    // the anniversary is an ordinary way to write a one-month loan, and it
+    // earned nothing.
+    expect(periodsOnSettlement(start, on('2026-12-27'))).toBe(1)
+  })
+
+  it('does not charge a second month on the anniversary itself', () => {
+    // Exactly one month is one month. The boundary matters: a loan closed
+    // on its anniversary must not be billed for the month it is not in.
+    expect(periodsElapsed(start, on('2026-12-28'))).toBe(1)
+    expect(periodsOnSettlement(start, on('2026-12-28'))).toBe(1)
+  })
+
+  it('charges the second month a day into it', () => {
+    expect(periodsOnSettlement(start, on('2026-12-29'))).toBe(2)
+    expect(periodsOnSettlement(start, on('2027-01-28'))).toBe(2)
+    expect(periodsOnSettlement(start, on('2027-01-29'))).toBe(3)
+  })
+
+  it('charges a month on a loan taken and returned the same day', () => {
+    // A month is the unit the agreement is written in. Lending against
+    // somebody's watch for free because they came back that afternoon is
+    // not a thing anybody agreed to.
+    expect(periodsOnSettlement(start, start)).toBe(1)
+    expect(periodsOnSettlement(start, on('2026-11-20'))).toBe(1)
+  })
+})
+
+describe('redeeming a buy-back', () => {
+  const redeem = read('src/server/services/buyback-service.ts').match(
+    /export async function redeemBuyback[\s\S]*?\n}\n/,
+  )?.[0] ?? ''
+
+  it('bills the months the loan ran, not only the whole ones', () => {
+    expect(redeem).toMatch(/periodsOnSettlement\(loan\.startedOn, when\)/)
+    // The whole months first, each on the anniversary it was earned.
+    expect(redeem).toMatch(/accrueInterest\(id, when\)/)
+  })
+
+  it('dates the closing month today, not on an anniversary that has not come', () => {
+    // Otherwise the charge lands in a future month's ledger — or, for a
+    // loan closed early, on a date after the loan itself ended.
+    const insert = redeem.slice(redeem.indexOf("kind: 'INTEREST'"))
+    expect(insert.slice(0, 300)).toMatch(/dueOn: when/)
+    expect(insert.slice(0, 300)).not.toMatch(/dueDateFor/)
+  })
+
+  it('cannot bill a month twice', () => {
+    // Accrual may already have raised it, and so may a renewal. The period
+    // index is the identity and the unique index is the guard.
+    expect(redeem).toMatch(/raisedPeriods\.has\(period\)/)
+    expect(redeem).toMatch(/isDuplicatePeriod/)
+  })
+
+  it('marks what is outstanding paid, because they have settled', () => {
+    expect(redeem).toMatch(/paymentStatus: 'PAID'/)
+    expect(redeem).toMatch(/paidOn: when/)
+  })
+
+  it('leaves a waived month waived', () => {
+    // A month billed and then voided is not a month collected, and writing
+    // it paid here would quietly undo the waiver.
+    const settle = redeem.slice(redeem.indexOf("paymentStatus: 'PAID'"))
+    expect(settle).toMatch(/isNull\(buybackCharges\.voidedAt\)/)
+  })
+
+  it('does all of it or none of it', () => {
+    // Charges raised, charges settled and the status itself are one event.
+    // Half of it is a loan that reads closed and still owes money, or
+    // interest billed against a loan that is somehow still running.
+    expect(redeem).toMatch(/withTransaction/)
+  })
+
+  it('says what it settled', () => {
+    // In months, not money: the server would have to pick one currency and
+    // the reader has their own chosen on the screen beside it.
+    expect(redeem).toMatch(/settledBase/)
+    const action = read('src/app/actions/buybacks.ts')
+    const fn = action.slice(action.indexOf('export async function redeemBuybackAction'))
+    expect(fn.slice(0, 1200)).toMatch(/month\$\{raised === 1 \? '' : 's'\}/)
   })
 })

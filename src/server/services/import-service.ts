@@ -17,6 +17,7 @@ import {
   type CurrencyCode, type ProductType,
 } from '@/lib/enums'
 import type { SessionUser } from '../auth/session'
+import { filedKind } from '@/lib/photo-match'
 
 /**
  * Spreadsheet import for stock.
@@ -743,7 +744,25 @@ async function attachOwnPhotographs(
       await db.insert(watchImages).values({
         id: newId('img'),
         watchId: watch.id,
-        kind: 'WATCH',
+        /*
+         * A record shot, not a product shot.
+         *
+         * This is the picture from the tray row: a phone snap of a watch
+         * on a desk, taken so the reference could be read off it. Better
+         * than a stock photograph of the model for knowing which piece
+         * this is, which is why it is kept — and not what the shop leads
+         * with. `filedKind` is the one place that rule lives.
+         */
+        kind: filedKind('WATCH'),
+        /*
+         * The tray's own crop, cut out of a photograph taken to be read.
+         *
+         * It is the best picture of that watch anybody has at the moment
+         * of booking in, and it is still a scan: shot on whatever surface
+         * the delivery landed on. It goes in the gallery, never on the
+         * website, until somebody confirms it there.
+         */
+        origin: 'SCAN',
         mimeType: match[1].toLowerCase(),
         data: Buffer.from(match[2], 'base64'),
         byteSize: Buffer.from(match[2], 'base64').byteLength,

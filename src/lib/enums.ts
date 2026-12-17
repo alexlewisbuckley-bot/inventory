@@ -311,6 +311,36 @@ export const NOTIFICATION_TYPE_LABELS: Record<NotificationType, string> = {
 export const IMAGE_KINDS = ['WATCH', 'TRADE', 'CARD', 'DOCUMENT'] as const
 export type ImageKind = (typeof IMAGE_KINDS)[number]
 
+/**
+ * Where a photograph came from, which is not the same as what is in it.
+ *
+ * Alex, with a storefront page showing a phone snap of a watch in its box
+ * beside its warranty card: "please make sure these images scanned dont
+ * make themselves shown on website at any costs."
+ *
+ * The public gates all asked `kind = 'WATCH'`, and a scanning photograph
+ * genuinely does contain a watch — so it was classified correctly and
+ * published anyway. No better classifier fixes that, because "what is in
+ * this picture" is the wrong question. This is the right one.
+ */
+export const IMAGE_ORIGINS = ['UPLOAD', 'SCAN', 'UNKNOWN'] as const
+export type ImageOrigin = (typeof IMAGE_ORIGINS)[number]
+
+export const IMAGE_ORIGIN_LABELS: Record<ImageOrigin, string> = {
+  UPLOAD: 'Chosen for this watch',
+  SCAN: 'Came in to be read',
+  UNKNOWN: 'Not confirmed for the website',
+}
+
+/**
+ * The one origin the public may be served.
+ *
+ * A constant rather than a condition written out at each of the seven
+ * places that gate a public surface: the next surface somebody adds
+ * inherits the rule instead of having to remember it.
+ */
+export const PUBLISHABLE_ORIGIN: ImageOrigin = 'UPLOAD'
+
 export const IMAGE_KIND_LABELS: Record<ImageKind, string> = {
   WATCH: 'Watch',
   TRADE: 'Trade',

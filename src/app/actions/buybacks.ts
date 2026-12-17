@@ -206,12 +206,36 @@ export async function renewBuybackAction(input: {
   }
 }
 
+/**
+ * They redeemed it.
+ *
+ * Says what the redemption settled, the same way defaulting says how many
+ * watches it took into stock. The interest a redemption bills is the part
+ * somebody would otherwise only find by comparing two reports: a loan
+ * closed mid-month owes that month, and until this said so the figure
+ * arrived silently or, before the settlement rule existed, not at all.
+ */
 export async function redeemBuybackAction(id: string): Promise<ActionState> {
   const actor = await requireCapability('buyback:write')
   try {
-    await redeemBuyback(id, actor)
+    const { raised, settledBase } = await redeemBuyback(id, actor)
     refreshBuybacks()
-    return { ok: true, message: 'Redeemed. The watches go back to the customer.' }
+    /*
+     * In months rather than money. The figure would have to be printed in
+     * one currency on the server, and whoever is reading it has their own
+     * chosen on the screen beside it — a toast saying AED next to a column
+     * saying USD is worse than no figure. The Earned column shows the
+     * amount, correctly converted, the moment this refreshes.
+     */
+    const back = 'Redeemed. The watches go back to the customer'
+    return {
+      ok: true,
+      message: raised > 0
+        ? `${back}, and ${raised} month${raised === 1 ? '' : 's'} of interest went onto the sales ledger.`
+        : settledBase > 0
+          ? `${back}, and the interest on it is settled.`
+          : `${back}.`,
+    }
   } catch (error) {
     return toState(error, 'Could not close the buy-back.')
   }

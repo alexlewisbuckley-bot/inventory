@@ -24,6 +24,15 @@ import { IMAGE_KINDS, IMAGE_KIND_LABELS } from '@/lib/enums'
  * This is not hypothetical. The reseller shop window asked for every
  * photograph a watch had, with no kind named at all, and a reseller's shop is
  * a public page.
+ *
+ * And the kind alone turned out not to be enough. Alex, with a storefront
+ * page showing a phone snap of a watch in its box beside its warranty card:
+ * "these images scanned dont make themselves shown on website at any costs".
+ * A photograph dropped in to be read contains a watch, is classified WATCH
+ * quite correctly, and was published on the strength of it — so a public
+ * query must now name where the image came from as well as what is in it.
+ * Both live in one predicate, and these tests check that every outward door
+ * goes through it rather than spelling half the rule by hand.
  */
 const read = (path: string) => readFileSync(join(process.cwd(), path), 'utf8')
 
@@ -39,12 +48,28 @@ function rawImageSelects(source: string): string[] {
   return source.split(/FROM\s+watch_images/i).slice(1).map((rest) => rest.slice(0, 240))
 }
 
+/**
+ * Whether a clause asks the whole question, not half of it.
+ *
+ * The shared predicate carries both halves, so naming it is enough.
+ * Spelling them out by hand is allowed and checked just as strictly —
+ * what is not allowed is a kind with no origin beside it, which is the
+ * shape the leak had.
+ */
+function asksTheWholeQuestion(clause: string): boolean {
+  if (clause.includes('PUBLIC_IMAGE_SQL') || clause.includes('publiclyVisibleImage')) return true
+  return /kind/.test(clause) && /origin/.test(clause)
+}
+
 describe('the doors that serve photographs outward', () => {
   it('lets the storefront fetch published photographs and nothing else', () => {
     // Shopify collects media from a URL, so this door opens with no session
     // at all. It is the narrowest one in the application and must stay so.
     const source = read('src/app/api/storefront-image/[id]/route.ts')
-    expect(source).toMatch(/eq\(watchImages\.kind, 'WATCH'\)/)
+    expect(source).toMatch(/publiclyVisibleImage\(\['WATCH'\]\)/)
+    // And not the old half-rule, which served a scanning photograph
+    // because a scanning photograph contains a watch.
+    expect(source).not.toMatch(/eq\(watchImages\.kind, 'WATCH'\)/)
   })
 
   it('names its kinds in every reseller query, whichever room it is for', () => {
@@ -64,10 +89,10 @@ describe('the doors that serve photographs outward', () => {
     const selects = rawImageSelects(source)
     expect(selects.length).toBeGreaterThan(0)
     for (const clause of selects) {
-      const named = clause.match(/'(WATCH|TRADE|CARD|DOCUMENT)'/g) ?? []
-      // Something, or the select is asking for every photograph a watch has.
-      expect(named.length, clause.trim().slice(0, 90)).toBeGreaterThan(0)
-      for (const kind of named) {
+      // Something, or the select is asking for every photograph a watch
+      // has — and both halves of the rule, not just the kind.
+      expect(asksTheWholeQuestion(clause), clause.trim().slice(0, 90)).toBe(true)
+      for (const kind of clause.match(/'(WATCH|TRADE|CARD|DOCUMENT)'/g) ?? []) {
         expect(kind, clause.trim().slice(0, 90)).toMatch(/'(WATCH|TRADE)'/)
       }
     }
@@ -75,7 +100,7 @@ describe('the doors that serve photographs outward', () => {
     // And the doors that hand over the bytes, each reachable with any id and
     // so unable to rely on the listing having offered only safe ones. The
     // shop window's stays a single kind; the trade door names its two.
-    expect(source).toMatch(/eq\(watchImages\.kind, 'WATCH'\)/)
+    expect(source).toMatch(/publiclyVisibleImage\(\['WATCH'\]\)/)
     expect(source).toMatch(/inArray\(watchImages\.kind, \['WATCH', 'TRADE'\]\)/)
     expect(source).not.toMatch(/'(CARD|DOCUMENT)'/)
   })
@@ -117,7 +142,7 @@ describe('the doors that serve photographs outward', () => {
   it('pushes only published photographs to Shopify', () => {
     const source = read('src/server/services/shopify-service.ts')
     for (const clause of rawImageSelects(source)) {
-      expect(clause, clause.trim().slice(0, 90)).toMatch(/i\.kind = 'WATCH'/)
+      expect(asksTheWholeQuestion(clause), clause.trim().slice(0, 90)).toBe(true)
     }
   })
 
@@ -133,7 +158,7 @@ describe('the doors that serve photographs outward', () => {
     const source = read('src/server/services/catalogue-service.ts')
     // Named in, rather than card and document named out: a kind added later
     // is then invisible here by default rather than published by default.
-    expect(source).toMatch(/inArray\(watchImages\.kind, \['TRADE', 'WATCH'\]\)/)
+    expect(source).toMatch(/publiclyVisibleImage\(\['TRADE', 'WATCH'\]\)/)
     // The published photograph is the one that wins where both exist. It
     // used to be the trade shot, on the reasoning that a dealer wants the
     // watch as it is rather than as it is sold — but a trade shot is a

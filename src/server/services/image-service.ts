@@ -7,7 +7,8 @@ import { newId } from '@/lib/ids'
 import { NotFoundError, ValidationError } from '@/lib/errors'
 import { logger } from '@/lib/logger'
 import type { SessionUser } from '../auth/session'
-import type { ImageKind } from '@/lib/enums'
+import { IMAGE_KIND_LABELS } from '@/lib/enums'
+import type { ImageKind, ImageOrigin } from '@/lib/enums'
 
 /** Formats browsers render natively and that compress well for photographs. */
 const ALLOWED_TYPES = ['image/jpeg', 'image/png', 'image/webp'] as const
@@ -24,6 +25,11 @@ const MAX_BYTES = 4 * 1024 * 1024
 export interface ImageSummary {
   id: string
   kind: ImageKind
+  /**
+   * Whether the public may be shown it. See migration 0082: a scanning
+   * photograph contains a watch and was published on the strength of it.
+   */
+  origin: ImageOrigin
   mimeType: string
   byteSize: number
   width: number | null
@@ -39,14 +45,15 @@ export interface ImageSummary {
 export async function listImages(watchId: string): Promise<ImageSummary[]> {
   const rows = await db
     .select({
-      id: watchImages.id, kind: watchImages.kind, mimeType: watchImages.mimeType,
+      id: watchImages.id, kind: watchImages.kind, origin: watchImages.origin,
+      mimeType: watchImages.mimeType,
       byteSize: watchImages.byteSize, width: watchImages.width, height: watchImages.height,
       caption: watchImages.caption, sortOrder: watchImages.sortOrder, createdAt: watchImages.createdAt,
     })
     .from(watchImages)
     .where(eq(watchImages.watchId, watchId))
     .orderBy(asc(watchImages.kind), asc(watchImages.sortOrder), asc(watchImages.createdAt))
-  return rows.map((row) => ({ ...row, kind: row.kind as ImageKind }))
+  return rows.map((row) => ({ ...row, kind: row.kind as ImageKind, origin: row.origin as ImageOrigin }))
 }
 
 /**
@@ -73,6 +80,16 @@ export async function addImage(
   input: {
     watchId: string; kind: ImageKind; mimeType: string; data: Buffer
     width?: number; height?: number; caption?: string | null
+    /**
+     * Where it came from, which decides whether the public may see it.
+     *
+     * Required rather than defaulted, because the default is the thing
+     * that went wrong: a photograph taken to be read contains a watch,
+     * was classified WATCH quite correctly, and was published on the
+     * strength of it. A caller that has to say is a caller that cannot
+     * forget. See migration 0082.
+     */
+    origin: ImageOrigin
     /**
      * Stand in for the photographs this watch already has of this kind,
      * rather than joining them.
@@ -124,6 +141,7 @@ export async function addImage(
       id,
       watchId: input.watchId,
       kind: input.kind,
+      origin: input.origin,
       mimeType: input.mimeType,
       byteSize: input.data.byteLength,
       width: input.width ?? null,
@@ -157,7 +175,7 @@ export async function addImage(
   })
 
   return {
-    id, kind: input.kind, mimeType: input.mimeType, byteSize: input.data.byteLength,
+    id, kind: input.kind, origin: input.origin, mimeType: input.mimeType, byteSize: input.data.byteLength,
     width: input.width ?? null, height: input.height ?? null,
     caption: input.caption ?? null, sortOrder, createdAt: new Date(), replaced: replacing,
   }
@@ -316,6 +334,9 @@ export async function useLibraryImage(
     id,
     watchId: input.watchId,
     kind: 'WATCH',
+    // Taken off the shelf by a person, so publishable like any other
+    // gallery photograph.
+    origin: 'UPLOAD',
     mimeType: source[0].mimeType,
     byteSize: source[0].byteSize,
     width: source[0].width,
@@ -332,7 +353,7 @@ export async function useLibraryImage(
   })
 
   return {
-    id, kind: 'WATCH', mimeType: source[0].mimeType, byteSize: source[0].byteSize,
+    id, kind: 'WATCH', origin: 'UPLOAD', mimeType: source[0].mimeType, byteSize: source[0].byteSize,
     width: source[0].width, height: source[0].height,
     caption: null, sortOrder: existing.length, createdAt: new Date(),
   }
@@ -362,6 +383,12 @@ export async function dressFromLibrary(
       id: newId('img'),
       watchId: watch.id,
       kind: 'WATCH',
+      /*
+       * The reference library is curated stock photography of a model,
+       * put there deliberately — it is the one automatic path whose
+       * output belongs on a website.
+       */
+      origin: 'UPLOAD',
       mimeType: found[0].mimeType,
       byteSize: found[0].byteSize,
       width: found[0].width,
@@ -393,4 +420,97 @@ export async function removeLibraryImage(id: string, actor: SessionUser): Promis
     entityType: 'Watch', entityId: 'library', action: 'UPDATE', actorId: actor.id,
     summary: `Photograph removed from the ${rows[0].label} library`,
   })
+}
+
+/**
+ * Say whether photographs may be published, and record who said it.
+ *
+ * The audit entry is the point as much as the column is. Publishing a
+ * photograph is a decision about what leaves the building, and the
+ * question afterwards is never "what is published" — the page answers
+ * that — but "who published it, and when".
+ */
+/**
+ * Move a photograph into another section.
+ *
+ * The remedy for the ones already filed wrong, which is most of them: the
+ * filing rule only decides where a picture arriving now goes, and every
+ * scan taken before it existed is sitting in the Watch section. Without
+ * this the only way to move one is to delete it and upload it again,
+ * which loses the thing somebody wanted to keep.
+ *
+ * Moving out of WATCH never publishes anything, and moving into it does
+ * not either — origin is a separate question with its own control, and a
+ * picture dragged into the Watch section is still not on the website
+ * until somebody says so.
+ */
+export async function setImageKind(
+  imageIds: string[],
+  kind: ImageKind,
+  actor: SessionUser,
+): Promise<number> {
+  if (imageIds.length === 0) return 0
+
+  const rows = await db
+    .select({ id: watchImages.id, watchId: watchImages.watchId })
+    .from(watchImages)
+    .where(inArray(watchImages.id, imageIds))
+  if (rows.length === 0) return 0
+
+  await db.update(watchImages)
+    .set({ kind })
+    .where(inArray(watchImages.id, rows.map((row) => row.id)))
+
+  for (const watchId of new Set(rows.map((row) => row.watchId))) {
+    const count = rows.filter((row) => row.watchId === watchId).length
+    await recordAudit({
+      entityType: 'Watch',
+      entityId: watchId,
+      action: 'UPDATE',
+      actorId: actor.id,
+      summary: `${count} ${count === 1 ? 'photograph' : 'photographs'} moved to ${IMAGE_KIND_LABELS[kind]}`,
+    })
+  }
+
+  logger.info('image kind set', { images: rows.length, kind, actorId: actor.id })
+  return rows.length
+}
+
+export async function setImageOrigin(
+  imageIds: string[],
+  origin: ImageOrigin,
+  actor: SessionUser,
+): Promise<number> {
+  if (imageIds.length === 0) return 0
+
+  const rows = await db
+    .select({ id: watchImages.id, watchId: watchImages.watchId })
+    .from(watchImages)
+    .where(inArray(watchImages.id, imageIds))
+  if (rows.length === 0) return 0
+
+  await db.update(watchImages)
+    .set({ origin })
+    .where(inArray(watchImages.id, rows.map((row) => row.id)))
+
+  /*
+   * One entry per watch rather than per photograph: the question asked
+   * afterwards is which watch went on the website, not which of its six
+   * pictures did.
+   */
+  for (const watchId of new Set(rows.map((row) => row.watchId))) {
+    const count = rows.filter((row) => row.watchId === watchId).length
+    await recordAudit({
+      entityType: 'Watch',
+      entityId: watchId,
+      action: 'UPDATE',
+      actorId: actor.id,
+      summary: origin === 'UPLOAD'
+        ? `${count} ${count === 1 ? 'photograph' : 'photographs'} confirmed for the website`
+        : `${count} ${count === 1 ? 'photograph' : 'photographs'} taken off the website`,
+    })
+  }
+
+  logger.info('image origin set', { images: rows.length, origin, actorId: actor.id })
+  return rows.length
 }

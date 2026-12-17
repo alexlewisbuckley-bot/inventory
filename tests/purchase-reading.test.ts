@@ -135,19 +135,28 @@ describe('the expiry date', () => {
 
 describe('filing the photographs', () => {
   it('keeps one kind per image, in the order they were sent', () => {
-    expect(kindsFor(3, ['DOCUMENT', 'WATCH', 'CARD'])).toEqual(['DOCUMENT', 'WATCH', 'CARD'])
+    // Paperwork as read; a photograph of the watch filed among the trade
+    // shots rather than in the section the website leads with.
+    expect(kindsFor(3, ['DOCUMENT', 'WATCH', 'CARD'])).toEqual(['DOCUMENT', 'TRADE', 'CARD'])
   })
 
-  it('calls anything it was not told about a picture of the watch', () => {
+  it('calls anything it was not told about a trade shot', () => {
     /*
-     * WATCH is the one default that is never wrong in a damaging way. A
-     * card filed as a watch photograph is untidy; an identity document
-     * filed as one would put somebody's passport in the gallery that
-     * feeds the public catalogue.
+     * This used to default to WATCH, under a comment arguing that WATCH
+     * "is the one default that is never wrong in a damaging way" — and
+     * then naming the exact damage: "an identity document filed as one
+     * would put somebody's passport in the gallery that feeds the public
+     * catalogue."
+     *
+     * That is what happened. The reasoning was right and the conclusion
+     * did not follow from it: the safe default is the section nothing is
+     * published from, not the one everything is published from. TRADE is
+     * that section, and it is where a picture taken to be read belongs
+     * anyway. See `filedKind`.
      */
-    expect(kindsFor(3, ['DOCUMENT'])).toEqual(['DOCUMENT', 'WATCH', 'WATCH'])
-    expect(kindsFor(2, undefined)).toEqual(['WATCH', 'WATCH'])
-    expect(kindsFor(2, ['PASSPORT', 'CARD'])).toEqual(['WATCH', 'CARD'])
+    expect(kindsFor(3, ['DOCUMENT'])).toEqual(['DOCUMENT', 'TRADE', 'TRADE'])
+    expect(kindsFor(2, undefined)).toEqual(['TRADE', 'TRADE'])
+    expect(kindsFor(2, ['PASSPORT', 'CARD'])).toEqual(['TRADE', 'CARD'])
   })
 
   it('never returns more or fewer than the images it was given', () => {

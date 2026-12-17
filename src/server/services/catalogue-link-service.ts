@@ -1,4 +1,5 @@
 import { randomBytes } from 'node:crypto'
+import { PUBLIC_IMAGE_SQL } from '../db/predicates'
 import { and, asc, desc, eq, inArray, isNull, sql } from 'drizzle-orm'
 import { db } from '../db/client'
 import { brands, catalogueLinks, locations, watchImages, watches } from '../db/schema'
@@ -161,7 +162,7 @@ export async function getHouseCatalogue(token: string): Promise<{
       bracelet: watches.bracelet,
       imageIds: sql<string[] | null>`coalesce((
         SELECT array_agg(i.id ORDER BY i.sort_order, i.created_at)
-        FROM watch_images i WHERE i.watch_id = watches.id AND i.kind = 'WATCH'
+        FROM watch_images i WHERE i.watch_id = watches.id AND ${PUBLIC_IMAGE_SQL}
       ), ARRAY[]::text[])`,
       /*
        * The trade shots, only where this link was opened up to them.
@@ -176,7 +177,7 @@ export async function getHouseCatalogue(token: string): Promise<{
       tradeImageIds: door.showTradePhotos
         ? sql<string[] | null>`coalesce((
             SELECT array_agg(i.id ORDER BY i.sort_order, i.created_at)
-            FROM watch_images i WHERE i.watch_id = watches.id AND i.kind = 'TRADE'
+            FROM watch_images i WHERE i.watch_id = watches.id AND i.kind = 'TRADE' AND i.origin = 'UPLOAD'
           ), ARRAY[]::text[])`
         : sql<string[] | null>`ARRAY[]::text[]`,
     })

@@ -1,4 +1,5 @@
 import { randomBytes } from 'node:crypto'
+import { PUBLIC_IMAGE_SQL } from '../db/predicates'
 import { onHandStock } from '../db/predicates'
 import { and, asc, desc, eq, inArray, isNull, sql } from 'drizzle-orm'
 import { db, withTransaction } from '../db/client'
@@ -506,7 +507,7 @@ async function choicesFor(campaign: {
     onHandStock(),
     sql`EXISTS (
       SELECT 1 FROM watch_images i
-      WHERE i.watch_id = watches.id AND i.kind = 'WATCH'
+      WHERE i.watch_id = watches.id AND ${PUBLIC_IMAGE_SQL}
     )`,
   ]
 
@@ -525,7 +526,7 @@ async function choicesFor(campaign: {
       tradeGbp: watches.tradePriceGbp,
       imageIds: sql<string[]>`coalesce((
         SELECT array_agg(i.id ORDER BY i.sort_order, i.created_at)
-        FROM watch_images i WHERE i.watch_id = watches.id AND i.kind = 'WATCH'
+        FROM watch_images i WHERE i.watch_id = watches.id AND ${PUBLIC_IMAGE_SQL}
       ), ARRAY[]::text[])`,
     })
     .from(watches)

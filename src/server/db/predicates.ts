@@ -1,6 +1,7 @@
-import { and, isNull, sql, type SQL } from 'drizzle-orm'
+import { and, eq, inArray, isNull, sql, type SQL } from 'drizzle-orm'
 import type { AnyColumn } from 'drizzle-orm'
-import { customers, sales } from './schema'
+import { customers, sales, watchImages } from './schema'
+import { PUBLISHABLE_ORIGIN, type ImageKind } from '@/lib/enums'
 
 /**
  * A sale that still counts.
@@ -72,3 +73,32 @@ export function buyerName(fallback: AnyColumn | SQL) {
 export function onHandStock(column = 'watches.location_id'): SQL {
   return sql.raw(`${column} IN (SELECT l.id FROM locations l WHERE l.is_on_hand)`)
 }
+
+/**
+ * The images a public surface may serve.
+ *
+ * Alex: "please make sure these images scanned dont make themselves shown
+ * on website at any costs this is private confidential images used for
+ * scanning information that public should never see."
+ *
+ * Both halves, in one place. The kind says what is in the picture and
+ * keeps warranty cards and identity documents off a public URL. The
+ * origin says whether anybody ever chose to publish it, and is the half
+ * that was missing: a photograph taken to be read — a tray on a desk, a
+ * guarantee card held beside the piece — contains a watch, is classified
+ * WATCH quite correctly, and was published on the strength of it.
+ *
+ * Written here rather than at each of the seven queries that gate a
+ * public surface, because seven places that must each remember a rule is
+ * six places that can forget it. A new surface gets the rule by using
+ * this; `tests/public-images.test.ts` fails if one does not.
+ */
+export function publiclyVisibleImage(kinds: readonly ImageKind[] = ['WATCH']) {
+  return and(
+    inArray(watchImages.kind, [...kinds]),
+    eq(watchImages.origin, PUBLISHABLE_ORIGIN),
+  )
+}
+
+/** The same rule, for the raw SQL the sync and the portals are built from. */
+export const PUBLIC_IMAGE_SQL = sql`i.kind = 'WATCH' AND i.origin = ${PUBLISHABLE_ORIGIN}`

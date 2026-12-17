@@ -36,11 +36,23 @@ describe('pushing a watch', () => {
   })
 
   it('distinguishes sending no photographs from sending an empty list', () => {
-    // `files` on productSet is declarative: `files: []` is an instruction to
-    // remove every picture from the page. "We have nothing to say about the
-    // photographs" has to be the absence of the field, which is what null is
-    // for — so this must be a null check and never a length one.
-    expect(source).toMatch(/\.\.\.\(files \? \{ files \} : \{\}\)/)
+    /*
+     * `files` on productSet is declarative: `files: []` is an instruction to
+     * remove every picture from the page. "We have nothing to say about the
+     * photographs" has to be the absence of the field, which is what null is
+     * for — so this must be a null check and never a length one.
+     *
+     * It used to be written `files ?`, which is a truthiness check that
+     * happens to behave because [] is truthy. That is the whole rule
+     * resting on a JavaScript detail, one plausible tidy-up away from
+     * stranding every scan already on the shop — and this test pinned the
+     * spelling rather than the rule it had just described. Both now say
+     * the same thing.
+     */
+    expect(source).toMatch(/\.\.\.\(files !== null \? \{ files \} : \{\}\)/)
+    // The spread itself, so the prose above the call site — which names
+    // the wrong form in order to warn about it — does not trip this.
+    expect(source).not.toMatch(/\.\.\.\([^)]*files\.length/)
   })
 
   it('writes down which media row the shop made for each photograph', () => {

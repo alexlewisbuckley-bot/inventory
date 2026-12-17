@@ -50,12 +50,14 @@ describe('adding a second photograph', () => {
 })
 
 describe('which photograph is the identity document', () => {
-  it('falls back to a watch picture when the reading says nothing', () => {
-    // Not a bug in itself — but it is why the label has to be
-    // correctable, because this fallback silently buries an ID.
-    expect(kindsFor(1, [])).toEqual(['WATCH'])
-    expect(kindsFor(2, ['DOCUMENT'])).toEqual(['DOCUMENT', 'WATCH'])
-    expect(kindsFor(1, ['NONSENSE'])).toEqual(['WATCH'])
+  it('falls back to a trade shot when the reading says nothing', () => {
+    // Still why the label has to be correctable — the fallback buries an
+    // ID just the same. What changed is where it buries it: the trade
+    // drawer rather than the one the website publishes from, so a
+    // mislabelled identity document is a filing error and not a leak.
+    expect(kindsFor(1, [])).toEqual(['TRADE'])
+    expect(kindsFor(2, ['DOCUMENT'])).toEqual(['DOCUMENT', 'TRADE'])
+    expect(kindsFor(1, ['NONSENSE'])).toEqual(['TRADE'])
   })
 
   it('lets the person say what each photograph is', () => {

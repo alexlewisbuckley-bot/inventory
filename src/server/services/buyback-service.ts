@@ -1,4 +1,4 @@
-import { and, asc, desc, eq, gte, inArray, isNull, lte, sql } from 'drizzle-orm'
+import { and, asc, desc, eq, gte, inArray, isNull, lte, ne, sql } from 'drizzle-orm'
 import { db, withTransaction } from '../db/client'
 import {
   buybackCharges, buybackItems, buybackRenewals, buybacks, customers, salesPeople,
@@ -70,6 +70,39 @@ export function periodsElapsed(startedOn: Date, now: Date, closedOn?: Date | nul
 /** When the nth month of interest falls due. */
 export function dueDateFor(startedOn: Date, period: number): Date {
   return addMonths(startedOn, period) ?? startedOn
+}
+
+/**
+ * How many months a loan owes when it is settled.
+ *
+ * Interest accrues in arrears while a loan runs, which is right: a month
+ * that has not happened has not been earned, and billing it would charge
+ * somebody for time they might not use.
+ *
+ * Settling is the other end of the same rule and it had been missed
+ * entirely. Alex, on a loan of $50,000 at 2% that ran from 28 November to
+ * its agreed date of 27 December and showed Earned $0: "once redeemed a
+ * buy-back this means it's been paid back interest and should add to
+ * sales."
+ *
+ * He is right, and the arithmetic was worse than one rounding. The first
+ * anniversary of a loan written on the 28th falls on the 28th, so a loan
+ * due back on the 27th was ALWAYS one day short of earning anything.
+ * Redeeming exactly on the agreed date earned nothing, every time, for
+ * every loan whose term was set to the day before its anniversary.
+ *
+ * So: the month a loan is in is a month it owes. The same unit the rest of
+ * this file works in — "a month is what was agreed and February is not a
+ * short month to somebody paying by the month" — applied at the end as
+ * well as in the middle. A loan redeemed on day one owes its first month;
+ * a loan redeemed a day after its second anniversary owes a third.
+ */
+export function periodsOnSettlement(startedOn: Date, closedOn: Date): number {
+  // Lent and returned the same day is still a month's agreement.
+  if (closedOn <= startedOn) return 1
+  const whole = periodsElapsed(startedOn, closedOn)
+  // Exactly on an anniversary owes that month and not the next one.
+  return dueDateFor(startedOn, whole) < closedOn ? whole + 1 : whole
 }
 
 /** An amount as agreed, converted to the base the reports add up. */
@@ -534,9 +567,29 @@ export async function voidCharge(chargeId: string, reason: string, actor: Sessio
  *
  * The principal leaving again is not income, the same way advancing it was
  * not a cost: it is the same money coming home. Only the interest and the
- * fees were ever earnings, and they are already recorded.
+ * fees were ever earnings.
+ *
+ * What redemption settles, and why it used to settle nothing:
+ *
+ *  - the month the loan is in. Accrual raises only whole months, so a loan
+ *    closing mid-month left its last month unbilled, and a loan closing
+ *    before its first anniversary left every month unbilled. See
+ *    `periodsOnSettlement`.
+ *  - the charges themselves. Redemption is the customer paying up and
+ *    taking their watches back; a closed loan carrying unpaid interest
+ *    describes money still owed by somebody who has settled and gone. Only
+ *    a hand-pressed button had ever marked a charge paid, so every
+ *    redeemed loan's interest sat pending for good — counted as billed by
+ *    the reports and never as collected.
+ *
+ * Returns what it settled, so the screen can say so rather than leaving
+ * somebody to notice a figure moved.
  */
-export async function redeemBuyback(id: string, actor: SessionUser, when: Date = new Date()): Promise<void> {
+export async function redeemBuyback(
+  id: string,
+  actor: SessionUser,
+  when: Date = new Date(),
+): Promise<{ raised: number; settledBase: number }> {
   return withTransaction(async () => {
     const rows = await db.select().from(buybacks)
       .where(and(eq(buybacks.id, id), isNull(buybacks.deletedAt))).limit(1)
@@ -546,8 +599,63 @@ export async function redeemBuyback(id: string, actor: SessionUser, when: Date =
       throw new ValidationError('This buy-back is already closed.')
     }
 
-    // Everything earned up to today, before the clock stops.
+    // Every whole month first, each dated on the anniversary it was earned.
     await accrueInterest(id, when)
+
+    /*
+     * Then the month being closed in, dated today.
+     *
+     * Today rather than its anniversary, which has not happened: the
+     * charge is settled now, so it belongs in now's ledger. Renewal dates
+     * its months the same way and for the same reason.
+     */
+    const owed = periodsOnSettlement(loan.startedOn, when)
+    const already = await db.select({ periodIndex: buybackCharges.periodIndex })
+      .from(buybackCharges)
+      .where(and(
+        eq(buybackCharges.buybackId, id),
+        eq(buybackCharges.kind, 'INTEREST'),
+        isNull(buybackCharges.voidedAt),
+      ))
+    const raisedPeriods = new Set(already.map((row) => row.periodIndex))
+
+    let raised = 0
+    for (let period = 1; period <= owed; period += 1) {
+      if (raisedPeriods.has(period)) continue
+      try {
+        await db.insert(buybackCharges).values({
+          id: newId('bbc'),
+          buybackId: id,
+          kind: 'INTEREST',
+          periodIndex: period,
+          dueOn: when,
+          amount: monthlyFor(loan.principalAmount, loan.rateBps),
+          currency: loan.principalCurrency,
+          fxRate: loan.principalFxRate,
+          amountBase: loan.monthlyBase,
+        })
+        raised += 1
+      } catch (error) {
+        // The unique index refused it, which is the index doing its job.
+        if (!isDuplicatePeriod(error)) throw error
+      }
+    }
+
+    /*
+     * And everything outstanding is now paid.
+     *
+     * Voided charges are left alone: a month billed and then waived is not
+     * a month collected, and writing it paid here would undo the waiver.
+     */
+    const settled = await db.update(buybackCharges)
+      .set({ paymentStatus: 'PAID', paidOn: when, updatedAt: new Date() })
+      .where(and(
+        eq(buybackCharges.buybackId, id),
+        isNull(buybackCharges.voidedAt),
+        ne(buybackCharges.paymentStatus, 'PAID'),
+      ))
+      .returning({ amountBase: buybackCharges.amountBase })
+    const settledBase = settled.reduce((sum, row) => sum + row.amountBase, 0)
 
     await db.update(buybacks)
       .set({ status: 'REDEEMED', closedOn: when, updatedAt: new Date() })
@@ -555,8 +663,11 @@ export async function redeemBuyback(id: string, actor: SessionUser, when: Date =
 
     await recordAudit({
       entityType: 'Buyback', entityId: id, action: 'UPDATE', actorId: actor.id,
-      summary: `${actor.name} redeemed ${loan.customerName}'s buy-back`,
+      summary: `${actor.name} redeemed ${loan.customerName}'s buy-back`
+        + `, settling ${owed} month${owed === 1 ? '' : 's'} of interest`,
     })
+
+    return { raised, settledBase }
   })
 }
 
@@ -925,6 +1036,8 @@ export async function listBuybackCharges(from?: Date, to?: Date, cap = 2000, sol
   currency: CurrencyCode
   amountBase: number
   paymentStatus: string
+  /** When it was settled, where it has been. */
+  paidOn: Date | null
   /** Its own Xero invoice, not the loan's. */
   invoiceNo: string | null
   xeroSeenImportId: string | null
@@ -955,6 +1068,9 @@ export async function listBuybackCharges(from?: Date, to?: Date, cap = 2000, sol
       currency: buybackCharges.currency,
       amountBase: buybackCharges.amountBase,
       paymentStatus: buybackCharges.paymentStatus,
+      // Redemption settles every outstanding charge on the loan, so this
+      // is no longer only set by somebody pressing the button on one.
+      paidOn: buybackCharges.paidOn,
       // The charge's own Xero invoice, and which import accounted for it.
       // Both were declared on the return type above and never selected,
       // so they arrived undefined: the ledger showed "—" for a charge

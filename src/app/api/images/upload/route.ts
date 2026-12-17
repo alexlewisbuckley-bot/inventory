@@ -3,7 +3,7 @@ import { requireCapability } from '@/server/auth/session'
 import { addImage } from '@/server/services/image-service'
 import { rateLimit, LIMITS } from '@/server/auth/rate-limit'
 import { isAppError } from '@/lib/errors'
-import { IMAGE_KINDS, type ImageKind } from '@/lib/enums'
+import { IMAGE_KINDS, IMAGE_ORIGINS, type ImageKind, type ImageOrigin } from '@/lib/enums'
 import { logger } from '@/lib/logger'
 
 export const dynamic = 'force-dynamic'
@@ -27,12 +27,28 @@ export async function POST(request: NextRequest) {
       ? (rawKind as ImageKind)
       : 'WATCH'
 
+    /*
+     * Private unless the caller says otherwise, which is the inversion
+     * this whole change is about.
+     *
+     * Alex: "please make sure these images scanned dont make themselves
+     * shown on website at any costs." The old default published anything
+     * it was unsure of; this one withholds it. A screen that genuinely
+     * means to put a photograph on the website says UPLOAD and is the
+     * only thing that can.
+     */
+    const rawOrigin = String(form.get('origin') ?? 'SCAN')
+    const origin: ImageOrigin = (IMAGE_ORIGINS as readonly string[]).includes(rawOrigin)
+      ? (rawOrigin as ImageOrigin)
+      : 'SCAN'
+
     if (!watchId) return NextResponse.json({ error: 'No watch specified.' }, { status: 400 })
     if (!(file instanceof File)) return NextResponse.json({ error: 'No file received.' }, { status: 400 })
 
     const image = await addImage({
       watchId,
       kind,
+      origin,
       // Explicit, never inferred: the other reading deletes photographs.
       replace: form.get('replace') === 'true',
       mimeType: file.type,

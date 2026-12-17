@@ -1,4 +1,5 @@
 import { and, asc, eq, ilike, inArray, isNull, or, sql } from 'drizzle-orm'
+import { publiclyVisibleImage } from '../db/predicates'
 import { db } from '@/server/db/client'
 import { brands, locations, watchImages, watches } from '@/server/db/schema'
 import { DIAL_SQL, FAMILY_SQL, MATERIAL_SQL } from '@/server/repositories/watch-sql'
@@ -278,7 +279,11 @@ export async function getCatalogue(
     .from(watchImages)
     .where(and(
       inArray(watchImages.watchId, ids),
-      inArray(watchImages.kind, ['TRADE', 'WATCH']),
+      /*
+       * Kind and origin both, through the shared rule — see migration
+       * 0082. The catalogue is reachable by anyone holding its link.
+       */
+      publiclyVisibleImage(['TRADE', 'WATCH']),
     ))
     .orderBy(
       // Website photograph first. This used to lead with the trade shot on

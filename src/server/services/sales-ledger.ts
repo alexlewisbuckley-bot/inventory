@@ -281,7 +281,11 @@ export async function findSalesLedger(query: SaleQuery): Promise<Ledger> {
     // The charge's own due date is its sale date on this row, so there is
     // nothing separate to put here. The import, though, is real.
     dueOn: null,
-    paidOn: null,
+    // Set when the charge was settled, which since redemption started
+    // closing a loan out is most of them. It was hardcoded null beside a
+    // paymentStatus that could say PAID, so the ledger showed a settled
+    // charge with no date it was settled on.
+    paidOn: row.paidOn,
     xeroSeenImportId: row.xeroSeenImportId,
     customerCompany: null,
     notes: null,

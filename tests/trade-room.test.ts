@@ -159,8 +159,18 @@ describe('what a dealer is shown', () => {
     // never able to catch: in stock is not the same as in the building.
     // "In transit" is a location, not a status, so a watch being carried
     // between them stayed IN_STOCK and stayed on this list.
-    const query = service.slice(service.indexOf('export async function getTradeRoom'))
-    expect(query.slice(0, 2200)).toMatch(/\.\.\.onOffer\(\)/)
+    /*
+     * Scoped to the function, not to a byte count.
+     *
+     * This read `.slice(0, 2200)` and went red when a three-line comment
+     * was added above the clause it was looking for — the rule had not
+     * changed by a character. A window measured in characters is a guard
+     * that fails for the wrong reason, which is the kind that gets
+     * widened until it catches nothing.
+     */
+    const after = service.slice(service.indexOf('export async function getTradeRoom'))
+    const query = after.slice(0, after.indexOf('export async function', 40))
+    expect(query).toMatch(/\.\.\.onOffer\(\)/)
 
     const predicate = service.slice(service.indexOf('function onOffer()'))
     expect(predicate.slice(0, 400)).toMatch(/eq\(watches\.status, 'IN_STOCK'\)/)

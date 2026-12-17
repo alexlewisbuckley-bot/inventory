@@ -89,7 +89,8 @@ export async function WatchDrawer({ watchId, capabilities }: {
           : null,
       }}
       images={images.map((image) => ({
-        id: image.id, kind: image.kind, caption: image.caption, byteSize: image.byteSize,
+        id: image.id, kind: image.kind, origin: image.origin,
+        caption: image.caption, byteSize: image.byteSize,
       }))}
       timeline={timeline.map((entry) => ({
         id: entry.id,

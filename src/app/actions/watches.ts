@@ -5,6 +5,8 @@ import { rateLimit, LIMITS } from '@/server/auth/rate-limit'
 import {
   brokerageAmendSchema, brokerageSchema, commissionToSaleSchema, saleToCommissionSchema,
 } from '@/lib/validation'
+import { IMAGE_KINDS, IMAGE_KIND_LABELS, IMAGE_ORIGINS, type ImageKind, type ImageOrigin } from '@/lib/enums'
+import { setImageKind, setImageOrigin } from '@/server/services/image-service'
 import {
   createWatch, updateWatch, moveWatches, recordSale, deleteWatch, restoreWatch,
   setWatchStatus, voidSale,
@@ -828,5 +830,87 @@ export async function markSalePaidAction(saleId: string): Promise<ActionState> {
     return { ok: true, message: 'Marked as paid in full.' }
   } catch (error) {
     return toState(error, 'Could not record the payment.')
+  }
+}
+
+/**
+ * Confirm a watch's photographs for the website, or take them off it.
+ *
+ * Alex, with a storefront page showing a phone snap of a watch in its box
+ * beside its warranty card: "please make sure these images scanned dont
+ * make themselves shown on website at any costs ... fix and rectify this
+ * issue."
+ *
+ * Rectifying is the half a migration cannot do. Every photograph written
+ * before this existed is marked UNKNOWN, because there is no signal in
+ * those rows that separates a product shot from a scan — both are
+ * `kind = 'WATCH'`, both written by the same code, often in the same
+ * second. Unknown is not published, so the trade catalogue and the
+ * partner portals go quiet until somebody says which are which.
+ *
+ * This is how they say it: one press per watch, from the gallery where
+ * the photographs are actually on screen and the question can be
+ * answered by looking. A scan can be sent back the same way, which is
+ * the control Alex was really asking for — a photograph that should
+ * never have been public, off the website, now.
+ */
+/**
+ * Move photographs into another section of the gallery.
+ *
+ * Behind `watch:update`, the same gate as changing anything else about a
+ * watch. It cannot publish anything on its own — which section a picture
+ * is in and whether the public may see it are two separate questions with
+ * two separate controls, and conflating them is how a scan reached the
+ * storefront in the first place.
+ */
+export async function setImageKindAction(
+  imageIds: string[],
+  kind: ImageKind,
+): Promise<ActionState & { changed?: number }> {
+  const actor = await requireCapability('watch:update')
+  rateLimit({ key: `mutate:${actor.id}`, ...LIMITS.mutation })
+
+  if (imageIds.length === 0) return { ok: false, message: 'No photographs chosen.' }
+  if (!(IMAGE_KINDS as readonly string[]).includes(kind)) {
+    return { ok: false, message: 'There is no such section.' }
+  }
+
+  try {
+    const changed = await setImageKind(imageIds, kind, actor)
+    refreshLedger()
+    return {
+      ok: true,
+      changed,
+      message: `${changed} ${changed === 1 ? 'photograph' : 'photographs'} moved to ${IMAGE_KIND_LABELS[kind]}.`,
+    }
+  } catch (error) {
+    return toState(error, 'Those photographs could not be moved.')
+  }
+}
+
+export async function setImageOriginAction(
+  imageIds: string[],
+  origin: ImageOrigin,
+): Promise<ActionState & { changed?: number }> {
+  const actor = await requireCapability('watch:update')
+  rateLimit({ key: `mutate:${actor.id}`, ...LIMITS.mutation })
+
+  if (imageIds.length === 0) return { ok: false, message: 'No photographs chosen.' }
+  if (!(IMAGE_ORIGINS as readonly string[]).includes(origin)) {
+    return { ok: false, message: 'That is not something a photograph can be.' }
+  }
+
+  try {
+    const changed = await setImageOrigin(imageIds, origin, actor)
+    refreshLedger()
+    return {
+      ok: true,
+      changed,
+      message: origin === 'UPLOAD'
+        ? `${changed} ${changed === 1 ? 'photograph' : 'photographs'} confirmed for the website.`
+        : `${changed} ${changed === 1 ? 'photograph' : 'photographs'} taken off the website.`,
+    }
+  } catch (error) {
+    return toState(error, 'Those photographs could not be changed.')
   }
 }
