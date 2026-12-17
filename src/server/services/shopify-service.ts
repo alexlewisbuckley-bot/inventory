@@ -561,7 +561,26 @@ export async function pushWatch(
       // from every product it touched. They go through `metafieldsSet` below,
       // which writes the fields it is given and leaves the rest alone.
 
-      ...(files ? { files } : {}),
+      /*
+       * The photographs, and the empty list that takes them away.
+       *
+       * `files` is null only when there is nothing to say — no public
+       * origin to fetch from, or an archived product — and then it is
+       * left out and the shop keeps whatever it has. An EMPTY LIST is a
+       * different statement and must still be sent: by the same rule
+       * quoted above, Shopify removes every file not in the list it is
+       * given, so `files: []` is how a photograph comes off the website.
+       *
+       * That is the only mechanism there is. A picture withdrawn in the
+       * gallery stops being selected, the list it was in gets shorter,
+       * and the next push takes it off the shop. Written as an explicit
+       * null check rather than `files ?` — which happens to work, since
+       * [] is truthy — because the difference between "say nothing" and
+       * "say nothing is published" is the whole of it, and a tidy-up to
+       * `files.length > 0` would silently strand every scan already on
+       * the site. `tests/public-images.test.ts` fails if it changes.
+       */
+      ...(files !== null ? { files } : {}),
       productOptions: [{ name: 'Title', values: [{ name: 'Default Title' }] }],
       variants: [{
         sku,

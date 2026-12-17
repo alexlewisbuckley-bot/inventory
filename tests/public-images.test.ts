@@ -195,3 +195,78 @@ describe('putting it right', () => {
     expect(gallery).toMatch(/not on the website/i)
   })
 })
+
+/**
+ * What the website leads with, and what it does when there is nothing.
+ *
+ * Alex, on a Shopify card showing a phone snap of a Patek Philippe in its
+ * box beside its handwritten papers, priced at Dhs. 466,500: "The image
+ * scan still goes as the main image instead of trade image if no gallery
+ * image do not display anything as this goes on site."
+ *
+ * Two things. A scan must never be the cover, and a watch with no
+ * published photograph shows no photograph at all — no trade shot
+ * standing in, no picture of a warranty card, nothing.
+ */
+describe('the cover the website uses', () => {
+  it('picks a published photograph, by the same rule as every public query', () => {
+    const source = read('src/server/repositories/watch-repository.ts')
+    const field = source.slice(source.indexOf('publicImageId: sql'))
+    const body = field.slice(0, field.indexOf('`,'))
+    expect(body).toMatch(/wi\.kind = 'WATCH'/)
+    expect(body).toMatch(/wi\.origin = \$\{PUBLISHABLE_ORIGIN\}/)
+  })
+
+  it('is not the gallery cover, which leads with any picture of the watch', () => {
+    // `primaryImageId` orders a scan ahead of nothing and is right to: a
+    // stock list wants to show the watch. It is the wrong answer for the
+    // website and was being used as it.
+    const source = read('src/server/repositories/watch-repository.ts')
+    const primary = source.slice(source.indexOf('primaryImageId: sql'))
+    expect(primary.slice(0, primary.indexOf('`,'))).not.toMatch(/origin/)
+  })
+
+  it('shows the shop screen what the shop will show, with nothing standing in', () => {
+    // This screen previews the website. It used to read
+    // `primaryImageId ?? tradeImageId`: the first put scans on the
+    // preview, and the second previewed a trade photograph, which no
+    // public surface has ever sent anywhere.
+    const page = read('src/app/(app)/inventory/content/page.tsx')
+    expect(page).toMatch(/imageId: watch\.publicImageId,/)
+    expect(page).not.toMatch(/primaryImageId \?\? watch\.tradeImageId/)
+  })
+
+  it('counts the watches that would go up with no photograph', () => {
+    // Nothing is the right thing to show and an invisible thing to notice.
+    const page = read('src/app/(app)/inventory/content/page.tsx')
+    expect(page).toMatch(/rows\.filter\(\(row\) => !row\.imageId\)/)
+    expect(page).toMatch(/no photograph/)
+  })
+})
+
+describe('taking a photograph off the website', () => {
+  // The call site that sends `files: []` — the only thing that withdraws a
+  // picture already on the shop — is guarded in `shopify-media.test.ts`,
+  // beside the rest of what a push sends.
+
+  it('leaves the shop alone only when there is nothing to say', () => {
+    // Null is "no opinion" — no public origin to fetch from, or a product
+    // that is archived. Not "no photographs", which is an opinion.
+    const map = read('src/lib/shopify-map.ts')
+    const fn = map.slice(map.indexOf('export function mediaFilesFor'))
+    const body = fn.slice(0, fn.indexOf('\n}'))
+    expect(body).toMatch(/if \(!origin\) return null/)
+    expect(body).toMatch(/ARCHIVED'\) return null/)
+    // And no third null for an empty gallery, which would mean a scan
+    // already on the shop could never be taken off it.
+    expect(body).not.toMatch(/images\.length === 0/)
+  })
+
+  it('notices that a watch lost a photograph', () => {
+    // A push only happens when the fingerprint moves, so withdrawing a
+    // picture has to move it or nothing is ever taken off the site.
+    const map = read('src/lib/shopify-map.ts')
+    const fn = map.slice(map.indexOf('export function fingerprintFor'))
+    expect(fn.slice(0, 900)).toMatch(/watch\.images\.map\(/)
+  })
+})

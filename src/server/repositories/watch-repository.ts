@@ -9,7 +9,7 @@ import { filtersToSql, type ColumnMap } from './filter-sql'
 import { DIAL_SQL, FAMILY_SQL, MATERIAL_SQL } from './watch-sql'
 import { WATCH_FIELDS } from '@/lib/filters'
 import {
-  HELD_STATUSES, MENS_MIN_MM, WEARS, WEARS_LABELS, WOMENS_MAX_MM, type Wears,
+  HELD_STATUSES, MENS_MIN_MM, PUBLISHABLE_ORIGIN, WEARS, WEARS_LABELS, WOMENS_MAX_MM, type Wears,
 } from '@/lib/enums'
 
 
@@ -98,6 +98,22 @@ export interface WatchListItem {
   primaryImageId: string | null
   /** The trade shot, where one has been taken. Null is a gap, not an error. */
   tradeImageId: string | null
+  /**
+   * The photograph the website will actually lead with, or null.
+   *
+   * Not `primaryImageId`. That one answers "show me this watch" and leads
+   * with any picture of it, a scan included, which is right for a stock
+   * list and wrong for anything claiming to be what the public sees.
+   * Alex, on a storefront card showing a phone snap of a Patek in its box
+   * beside its handwritten papers: "The image scan still goes as the main
+   * image instead of trade image."
+   *
+   * Same rule as the public queries, so the answer cannot drift from
+   * theirs. Null means the site shows no photograph at all, which is the
+   * other half of what he asked for: "if no gallery image do not display
+   * anything as this goes on site."
+   */
+  publicImageId: string | null
 }
 
 export interface WatchListResult {
@@ -181,6 +197,21 @@ const listSelection = {
    * actually wants to see. Two correlated scalars on an indexed column is a
    * cheaper price than reloading the page to answer the same question.
    */
+  /**
+   * The cover the website will use, by the same rule the website uses.
+   *
+   * Spelled here rather than borrowed from `publiclyVisibleImage`, which
+   * builds a Drizzle predicate against a bound table and this is a
+   * correlated subquery with its own alias. The shape is pinned by
+   * `tests/public-images.test.ts` so the two cannot drift.
+   */
+  publicImageId: sql<string | null>`(
+    SELECT wi.id FROM ${watchImages} wi
+    WHERE wi.watch_id = watches.id
+      AND wi.kind = 'WATCH' AND wi.origin = ${PUBLISHABLE_ORIGIN}
+    ORDER BY wi.sort_order, wi.created_at
+    LIMIT 1
+  )`,
   tradeImageId: sql<string | null>`(
     SELECT wi.id FROM ${watchImages} wi
     WHERE wi.watch_id = watches.id AND wi.kind = 'TRADE'
